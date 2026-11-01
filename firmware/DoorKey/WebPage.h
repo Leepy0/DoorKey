@@ -6,82 +6,100 @@ static const char INDEX_HTML[] PROGMEM = R"HTML(<!doctype html>
 <html lang="ko"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>DoorKey</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" media="print" onload="this.media='all'">
 <style>
-:root{--bg:#f4f5f7;--card:#fff;--fg:#1d2127;--mute:#626a76;--line:#e3e6ea;--field:#858c97;--acc:#2563eb;--on-acc:#fff;--ok:#136f37;--warn:#a14a06;--bad:#b91c1c;--on-bad:#fff;--chip:#eef1f5;--scrim:rgba(0,0,0,.5)}
-@media (prefers-color-scheme:dark){:root{--bg:#111418;--card:#1a1f25;--fg:#e6e9ee;--mute:#95a0ad;--line:#2a313a;--field:#636d7b;--acc:#60a5fa;--on-acc:#0b1220;--ok:#4ade80;--warn:#fbbf24;--bad:#f87171;--on-bad:#0b1220;--chip:#222a33;--scrim:rgba(0,0,0,.65)}}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 -apple-system,system-ui,"Apple SD Gothic Neo","Malgun Gothic",sans-serif}
-header{position:sticky;top:0;z-index:5;background:var(--card);border-bottom:1px solid var(--line)}
-.top{display:flex;align-items:center;gap:8px;padding:8px 16px;flex-wrap:wrap}
-.top h1{font-size:17px;margin:0 8px 0 0}
-nav{display:flex;overflow-x:auto;padding:0 8px}
-nav button{background:none;border:0;border-bottom:2px solid transparent;color:var(--mute);min-height:48px;padding:0 12px;font-size:14px;white-space:nowrap;cursor:pointer}
-nav button.on{color:var(--fg);border-color:var(--acc);font-weight:600}
-main{max-width:760px;margin:0 auto;padding:12px 16px 60px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:12px}
-.card h2{font-size:15px;margin:0 0 10px}
-.chip{display:inline-flex;align-items:center;gap:4px;background:var(--chip);border-radius:99px;padding:2px 10px;font-size:12px;color:var(--mute)}
-.chip.ok{color:var(--ok)}.chip.warn{color:var(--warn)}.chip.bad{color:var(--bad)}
-.dot{width:7px;height:7px;border-radius:50%;background:currentColor}
+/* 색: 단일 강조색(파랑) + 차가운 회색 */
+:root{--bg:oklch(0.966 0.003 248);--card:oklch(1 0 0);--fg:oklch(0.237 0.020 258);--fg2:oklch(0.460 0.028 256);--mute:oklch(0.155 0.060 261 / .58);--line:oklch(0.930 0.005 248);--field:oklch(0.966 0.003 248);--off:oklch(0.874 0.009 248);
+ --acc:oklch(0.620 0.191 258);--acc-t:oklch(0.620 0.191 258);--acc-w:oklch(0.959 0.020 250);--on-acc:oklch(1 0 0);
+ --ok:oklch(0.493 0.143 154);--ok-w:oklch(0.955 0.035 154);--warn:oklch(0.600 0.150 56);--warn-w:oklch(0.960 0.035 60);--bad:oklch(0.641 0.208 21);--bad-t:oklch(0.560 0.200 21);--bad-w:oklch(0.940 0.040 18);--on-bad:oklch(1 0 0);
+ --chip:oklch(0.966 0.003 248);--weak:oklch(0.985 0.002 248);--scrim:oklch(0 0 0 / .56);--press:oklch(0 0 0 / .26);--toast:oklch(0.237 0.020 258);--on-toast:oklch(1 0 0);
+ --sh3:0 12px 32px oklch(0.155 0.060 261 / .10),0 2px 6px oklch(0.155 0.060 261 / .06);--sht:0 8px 24px oklch(0.155 0.060 261 / .16);--ease:cubic-bezier(.22,.61,.36,1)}
+/* 다크: 회색·파랑·빨강은 원 팔레트, 초록·주황·옅은 배경·글자용 밝은 파랑/빨강은 대비 맞춘 추정값 */
+@media (prefers-color-scheme:dark){:root{--bg:oklch(0.247 0.013 285);--card:oklch(0.297 0.016 285);--fg:oklch(1 0 0);--fg2:oklch(0.818 0.004 286);--mute:oklch(0.701 0.009 286);--line:oklch(0.361 0.019 285);--field:oklch(0.361 0.019 285);--off:oklch(0.425 0.020 286);
+ --acc:oklch(0.630 0.192 258);--acc-t:oklch(0.740 0.130 258);--acc-w:oklch(0.300 0.062 267);--ok:oklch(0.740 0.150 154);--ok-w:oklch(0.320 0.050 154);--warn:oklch(0.816 0.158 74);--warn-w:oklch(0.330 0.050 70);--bad:oklch(0.639 0.209 21);--bad-t:oklch(0.740 0.150 21);--bad-w:oklch(0.330 0.070 21);
+ --chip:oklch(0.361 0.019 285);--weak:oklch(0.247 0.013 285);--scrim:oklch(0 0 0 / .65);--toast:oklch(0.919 0.001 286);--on-toast:oklch(0.247 0.013 285)}}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 "Pretendard Variable",Pretendard,-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Noto Sans KR","Malgun Gothic",Roboto,sans-serif;letter-spacing:-.005em;font-variant-numeric:tabular-nums}
+header{position:sticky;top:0;z-index:5;background:var(--card)}
+.top{display:flex;align-items:center;gap:8px;padding:12px 20px 4px;flex-wrap:wrap}
+.top h1{font-size:20px;font-weight:700;letter-spacing:-.015em;margin:0 8px 0 0}
+nav{display:flex;overflow-x:auto;padding:0 12px;border-bottom:1px solid var(--line);scrollbar-width:none}
+nav button{background:none;border:0;border-bottom:2.5px solid transparent;color:var(--mute);min-height:48px;padding:0 10px;font:inherit;font-size:15px;font-weight:600;white-space:nowrap;cursor:pointer;transition:color .2s var(--ease)}
+nav button.on{color:var(--fg);border-color:var(--acc)}
+main{max-width:640px;margin:0 auto;padding:16px 16px 64px}
+.card{background:var(--card);border-radius:24px;padding:24px;margin-bottom:12px}
+.card h2{font-size:18px;font-weight:600;letter-spacing:-.01em;margin:0 0 12px}
+.chip{display:inline-flex;align-items:center;gap:6px;background:var(--chip);border-radius:999px;padding:4px 12px;font-size:12px;font-weight:500;color:var(--fg2)}
+.chip.ok{color:var(--ok)}.chip.warn{color:var(--warn)}.chip.bad{color:var(--bad-t)}
+.dot{width:6px;height:6px;border-radius:50%;background:currentColor}
 .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .sp{flex:1}
-.mt{margin-top:12px}
+.mt{margin-top:16px}
 .mute{color:var(--mute);font-size:13px}
-.small{font-size:12px}
-.mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}
-.badge{font-size:12px;font-weight:600;padding:2px 8px;border-radius:6px;background:var(--chip)}
-.b-home{color:var(--ok)}.b-away{color:var(--acc)}.b-unseen{color:var(--mute)}.b-unknown{color:var(--mute)}
-.card h3{font-size:13px;color:var(--mute);margin:12px 0 0;font-weight:600}
-.c-ok{color:var(--ok)}.c-acc{color:var(--acc)}.c-warn{color:var(--warn)}.c-bad{color:var(--bad)}.c-mute{color:var(--mute)}
-canvas{width:100%;height:70px;display:block;margin:8px 0 4px;border-radius:6px;background:var(--chip)}
-button.b{background:var(--chip);color:var(--fg);border:1px solid var(--line);border-radius:8px;min-height:48px;padding:0 16px;font-size:14px;cursor:pointer}
-button.p{background:var(--acc);color:var(--on-acc);border-color:var(--acc)}
-button.s{padding:0 12px}
+.small{font-size:13px}
+.mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;letter-spacing:0}
+.badge{display:inline-flex;align-items:center;height:22px;font-size:12px;font-weight:600;padding:0 8px;border-radius:6px;background:var(--chip)}
+.b-home{color:var(--ok);background:var(--ok-w)}.b-away{color:var(--acc-t);background:var(--acc-w)}.b-unseen,.b-unknown{color:var(--fg2)}
+.card h3{font-size:13px;color:var(--mute);margin:24px 0 0;font-weight:600}
+.c-ok{color:var(--ok)}.c-acc{color:var(--acc-t)}.c-warn{color:var(--warn)}.c-bad{color:var(--bad-t)}.c-mute{color:var(--mute)}
+canvas{width:100%;height:72px;display:block;margin:12px 0 8px;border-radius:12px;background:var(--weak)}
+/* 버튼: 48px, 보조는 회색, 파랑 주 버튼은 탭마다 하나. 누름은 검정 26% 덮개 */
+button.b{background:var(--chip);color:var(--fg);border:0;border-radius:14px;min-height:48px;padding:0 20px;font:inherit;font-size:15px;font-weight:600;cursor:pointer;transition:background-color .12s var(--ease)}
+button.b:active:not(:disabled){background-image:linear-gradient(var(--press),var(--press))}
+button.p{background:var(--acc);color:var(--on-acc)}
+button.s{min-height:44px;border-radius:12px;padding:0 14px}
 .nw{white-space:nowrap;display:inline-flex;gap:8px}
-button.d{color:var(--bad)}
-button.dd{background:var(--bad);color:var(--on-bad);border-color:var(--bad)}
-button:disabled{opacity:.5;cursor:default}
+button.d{color:var(--bad-t)}
+button.dd{background:var(--bad);color:var(--on-bad)}
+button:disabled{opacity:.3;cursor:default}
 button.busy{cursor:progress}
-button.busy::after{content:"";display:inline-block;width:12px;height:12px;margin-left:8px;vertical-align:-2px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:spin .8s linear infinite}
-@keyframes spin{to{transform:rotate(360deg)}}
-label{display:block;font-size:13px;color:var(--mute);margin:10px 0 3px}
-input,select,textarea{width:100%;min-height:48px;padding:0 12px;border:1px solid var(--field);border-radius:8px;background:var(--bg);color:var(--fg);font-size:15px}
-textarea{padding:12px}
-input[type=file]{padding:8px 12px}
-input[type=checkbox]{width:24px;height:24px;min-height:0;padding:0;margin:0;accent-color:var(--acc);flex:none}
-label.ck{display:flex;align-items:center;gap:8px;min-height:48px;margin:0;color:var(--fg);font-size:14px;cursor:pointer}
-/* 자동 열기 스위치 */
-.sw{display:flex;align-items:center;gap:8px;min-height:48px;margin:0;color:var(--fg);font-size:14px;cursor:pointer}
-.sw input{appearance:none;-webkit-appearance:none;width:44px;height:24px;min-height:0;padding:0;border:0;border-radius:12px;background:var(--mute);position:relative;margin:0;cursor:pointer;transition:background .15s}
-.sw input::after{content:"";position:absolute;top:2px;left:2px;width:20px;height:20px;border-radius:50%;background:var(--card);transition:left .15s}
+button.busy::after{content:"";display:inline-block;width:6px;height:6px;margin-left:8px;vertical-align:1px;background:radial-gradient(circle closest-side,currentColor 92%,transparent) 0 0/6px 6px repeat-x;animation:dots .9s steps(3,jump-none) infinite}
+@keyframes dots{from{width:6px}to{width:18px}}
+label{display:block;font-size:13px;font-weight:500;color:var(--fg2);margin:16px 0 8px}
+input,select,textarea{width:100%;min-height:48px;padding:0 14px;border:1px solid var(--line);border-radius:12px;background:var(--field);color:var(--fg);font:inherit;font-size:15px;transition:border-color .2s var(--ease),background-color .2s var(--ease)}
+input:focus,select:focus,textarea:focus{outline:0;background:var(--card);border-color:var(--acc);box-shadow:0 0 0 .5px var(--acc)}
+input::placeholder,textarea::placeholder{color:var(--mute);opacity:.7}
+textarea{padding:12px 14px}
+input[type=file]{padding:10px 14px}
+input[type=checkbox]{width:22px;height:22px;min-height:0;padding:0;margin:0;accent-color:var(--acc);flex:none;box-shadow:none}
+label.ck{display:flex;align-items:center;gap:10px;min-height:48px;margin:0;color:var(--fg);font-size:15px;font-weight:400;cursor:pointer}
+/* 자동 열기 스위치 44×26 */
+.sw{display:flex;align-items:center;gap:8px;min-height:48px;margin:0;color:var(--fg);font-size:15px;font-weight:600;cursor:pointer}
+.sw input{appearance:none;-webkit-appearance:none;width:44px;height:26px;min-height:0;padding:0;border:0;border-radius:999px;background:var(--off);position:relative;margin:0;cursor:pointer;transition:background .2s var(--ease)}
+.sw input::after{content:"";position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:#fff;transition:transform .2s var(--ease)}
 .sw input:checked{background:var(--acc)}
-.sw input:checked::after{left:22px}
+.sw input:checked::after{transform:translateX(18px)}
+.sw input:focus{box-shadow:none;background:var(--off)}
+.sw input:checked:focus{background:var(--acc)}
 .sw input:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:0 12px}
-@media (max-width:520px){.grid{grid-template-columns:1fr}}
-.help{font-size:12px;color:var(--mute);margin-top:2px}
-.banner{border-radius:10px;padding:10px 12px;margin-bottom:12px;font-size:14px;background:var(--chip);border-left:4px solid var(--warn)}
-.banner.bad{border-color:var(--bad)}
-.banner.info{border-color:var(--acc)}
-details summary{cursor:pointer;min-height:48px;display:flex;align-items:center}
-.kv{display:grid;grid-template-columns:auto 1fr;gap:2px 12px;font-size:13px}
+@media (max-width:520px){.grid{grid-template-columns:1fr}.card{padding:20px;border-radius:20px}}
+.help{font-size:13px;color:var(--mute);margin-top:6px}
+.banner{border-radius:16px;padding:14px 16px;margin-bottom:12px;font-size:15px;font-weight:500;background:var(--warn-w);color:var(--fg)}
+.banner.bad{background:var(--bad-w)}
+.banner.info{background:var(--acc-w)}
+details summary{cursor:pointer;min-height:48px;display:flex;align-items:center;font-weight:500}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:8px 16px;font-size:15px}
 .kv div:nth-child(odd){color:var(--mute)}
-.log{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;white-space:pre-wrap;word-break:break-all;max-height:65vh;overflow:auto}
+.log{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;line-height:1.6;white-space:pre-wrap;word-break:break-all;max-height:65vh;overflow:auto;background:var(--weak);border-radius:12px;padding:12px 14px}
 .hide{display:none}
-ol.steps{padding-left:20px;margin:6px 0}ol.steps li{margin:4px 0}
-.dev{padding:8px 0;border-bottom:1px solid var(--line)}
+ol.steps{padding-left:20px;margin:8px 0}ol.steps li{margin:6px 0}
+.dev{padding:12px 0;border-bottom:1px solid var(--line)}
+.dev:last-child{border-bottom:0}
 /* 연결 상태·오래된 데이터 */
 .age{font-size:12px;color:var(--mute);white-space:nowrap}
-.age.bad{color:var(--bad);font-weight:600}
-.stalebar{background:var(--bad);color:var(--on-bad);padding:8px 16px;font-size:14px}
+.age.bad{color:var(--bad-t);font-weight:600}
+.stalebar{background:var(--bad);color:var(--on-bad);padding:10px 20px;font-size:14px;font-weight:500}
 body.stale main,body.stale .chips,body.stale .sw{opacity:.45;filter:grayscale(1)}
 .dev button.d{margin-left:auto}
 /* 확인 대화상자 */
-dialog{border:0;border-radius:12px;padding:24px;width:min(420px,calc(100vw - 32px));background:var(--card);color:var(--fg)}
+dialog{border:0;border-radius:20px;padding:24px;width:min(400px,calc(100vw - 32px));background:var(--card);color:var(--fg);box-shadow:var(--sh3)}
 dialog::backdrop{background:var(--scrim)}
-dialog h2{font-size:17px;margin:0 0 8px}
-dialog p{margin:0 0 16px}
-.toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--fg);color:var(--card);padding:8px 16px;border-radius:8px;font-size:14px;opacity:0;transition:opacity .2s;pointer-events:none;max-width:calc(100vw - 32px)}
-.toast.on{opacity:.95}
+dialog h2{font-size:18px;font-weight:700;margin:0 0 8px}
+dialog p{margin:0 0 20px;color:var(--fg2)}
+dialog .row button{flex:1}
+.toast{position:fixed;left:50%;bottom:24px;transform:translate(-50%,8px);background:var(--toast);color:var(--on-toast);padding:14px 20px;border-radius:14px;font-size:15px;font-weight:500;box-shadow:var(--sht);opacity:0;transition:opacity .2s var(--ease),transform .2s var(--ease);pointer-events:none;max-width:calc(100vw - 32px)}
+.toast.on{opacity:1;transform:translate(-50%,0)}
 </style></head><body>
 <header>
  <div class="top"><h1>DoorKey</h1>
@@ -142,7 +160,7 @@ dialog p{margin:0 0 16px}
    <label>Client ID</label><input id="sCid" class="mono">
    <label>Client Secret</label><input id="sCsec" class="mono" placeholder="(저장됨 — 바꿀 때만 입력)">
    <label>Redirect URI</label><input id="sRedir" class="mono">
-   <div class="row mt"><button class="b p" onclick="saveSt(this)">저장</button></div></div>
+   <div class="row mt"><button class="b" onclick="saveSt(this)">저장</button></div></div>
   <div class="card"><h2>2. 인증</h2>
    <div class="row"><a id="authLink" target="_blank" rel="noopener"><button class="b">SmartThings 인증 페이지 열기</button></a></div>
    <label>인증 뒤 이동한 페이지의 주소(또는 code 값)를 붙여넣으세요</label>
@@ -155,13 +173,13 @@ dialog p{margin:0 0 16px}
    <div><label>Command</label><input id="sCmd" class="mono"></div></div>
    <label>Arguments (JSON 배열)</label><input id="sArgs" class="mono">
    <div class="help">도어락을 직접 부를 수 없으면 가상 스위치를 거치세요: Device ID = 가상 스위치, Capability = switch, Command = on</div>
-   <div class="row mt"><button class="b p" onclick="saveSt(this)">저장</button></div></div>
+   <div class="row mt"><button class="b" onclick="saveSt(this)">저장</button></div></div>
   <div class="card"><h2>4. 폰 위치로 외출 확인</h2>
    <div class="help">위치 기기 ID를 넣은 폰은 블루투스가 끊긴 뒤 SmartThings 위치가 '외출'로 바뀌어야 외출로 봅니다. 집 안에서 신호만 끊긴 경우에는 문이 열리지 않습니다. 비워 두면 블루투스만으로 판단합니다.</div>
    <div id="presList" class="mt"></div>
    <label class="ck mt"><input type="checkbox" id="p_presFallback"> SmartThings를 조회하지 못하면 블루투스만으로 판단</label>
    <div class="help">끄면(기본) 조회가 안 되는 동안은 외출로 바꾸지 않아 귀가해도 문이 열리지 않고, 대신 알림을 보냅니다.</div>
-   <div class="row mt"><button class="b p" onclick="savePres(this)">저장</button><button class="b" onclick="post('/api/pres/check',{},this)">지금 조회</button></div>
+   <div class="row mt"><button class="b" onclick="savePres(this)">저장</button><button class="b" onclick="post('/api/pres/check',{},this)">지금 조회</button></div>
    <details class="mt"><summary class="mute">위치 기기 ID 찾는 법</summary><ol class="steps mute small">
     <li>폰의 SmartThings 앱에서 이 폰의 위치 사용을 켜고, 앱 위치 권한을 '항상 허용'으로 둡니다.</li>
     <li>my.smartthings.com/advanced › Devices에서 폰 이름의 기기를 엽니다. (Capability에 presenceSensor가 있는 기기)</li>
@@ -173,23 +191,23 @@ dialog p{margin:0 0 16px}
   <div class="card"><h2>알림 (ntfy 등)</h2>
    <label>POST URL</label><input id="ntfy" class="mono" placeholder="https://ntfy.sh/내-비밀-토픽">
    <div class="help">꼭 알아야 할 것만 보냅니다: 문 열기 실패, SmartThings 인증 만료, 위치 조회 불가로 문을 못 여는 상태, 업데이트 되돌림, 네트워크 연결 시 웹 UI 주소. ntfy 앱에서 같은 토픽을 구독하세요. 비우면 보내지 않습니다.</div>
-   <div class="row mt"><button class="b p" onclick="saveNtfy(this)">저장</button><button class="b" onclick="post('/api/ntfy/test',{},this)">테스트</button></div></div>
+   <div class="row mt"><button class="b" onclick="saveNtfy(this)">저장</button><button class="b" onclick="post('/api/ntfy/test',{},this)">테스트</button></div></div>
   <div class="card"><h2>Heartbeat (살아 있음 확인)</h2>
    <label>Ping URL</label><input id="hb" class="mono" placeholder="https://hc-ping.com/…">
    <div class="help">5분마다 이 주소를 호출합니다. healthchecks.io에서 체크를 만들고(Period 5분, Grace 10분) Ping URL을 넣으면, DoorKey가 꺼지거나 Wi-Fi가 끊겼을 때 healthchecks.io가 알려 줍니다. 비우면 끕니다.</div>
    <div id="hbState" class="mute small mt"></div>
-   <div class="row mt"><button class="b p" onclick="saveHb(this)">저장</button></div></div>
+   <div class="row mt"><button class="b" onclick="saveHb(this)">저장</button></div></div>
   <div class="card"><h2>ntfy로 명령 받기</h2>
    <label>명령 토픽 URL</label><input id="cmd" class="mono" placeholder="https://ntfy.sh/내-비밀-명령-토픽">
    <div class="help">이 토픽에 <b>update</b>(새 버전 설치), <b>check</b>(확인만), <b>status</b>, <b>reboot</b>를 보내면 2분 안에 실행하고 결과를 알림 토픽으로 답합니다. 알림 토픽과 다른, 추측하기 어려운 이름을 쓰세요. 토픽을 아는 사람은 누구나 보낼 수 있으므로 문 열기 명령은 없습니다.</div>
    <div id="cmdState" class="mute small mt"></div>
-   <div class="row mt"><button class="b p" onclick="saveCmd(this)">저장</button></div></div>
+   <div class="row mt"><button class="b" onclick="saveCmd(this)">저장</button></div></div>
   <div class="card"><h2>Wi-Fi</h2>
    <div class="grid"><div><label>SSID (2.4GHz)</label><input id="wSsid"></div><div><label>비밀번호</label><input id="wPass" type="password"></div></div>
-   <div class="row mt"><button class="b p" onclick="saveWifi(this)">저장 후 재부팅</button></div></div>
+   <div class="row mt"><button class="b" onclick="saveWifi(this)">저장 후 재부팅</button></div></div>
   <div class="card"><h2>관리자 비밀번호</h2>
    <input id="aPass" type="password" placeholder="새 비밀번호 (6자 이상)">
-   <div class="row mt"><button class="b p" onclick="saveAdmin(this)">변경</button></div></div>
+   <div class="row mt"><button class="b" onclick="saveAdmin(this)">변경</button></div></div>
   <div class="card"><h2>백업 / 복원</h2>
    <div class="help">등록된 폰(IRK)·판정 설정·SmartThings 앱 정보를 담습니다 (토큰 제외). IRK가 들어 있으니 안전한 곳에 보관하세요.</div>
    <div class="row mt"><a href="/api/export" download="doorkey-backup.json"><button class="b">내보내기</button></a>
@@ -217,7 +235,7 @@ dialog p{margin:0 0 16px}
 <dialog id="dlg"><form method="dialog">
  <h2 id="dlgT"></h2><p id="dlgM"></p>
  <div id="dlgTypeBox" class="hide"><label id="dlgTypeL" for="dlgType"></label><input id="dlgType" autocomplete="off"></div>
- <div class="row mt"><button value="cancel" class="b" id="dlgNo">취소</button><span class="sp"></span><button value="ok" class="b" id="dlgYes"></button></div>
+ <div class="row mt"><button value="cancel" class="b" id="dlgNo">취소</button><button value="ok" class="b" id="dlgYes"></button></div>
 </form></dialog>
 <div id="toast" class="toast"></div>
 <script>

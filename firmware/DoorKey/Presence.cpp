@@ -34,13 +34,9 @@ const char* chkName(Chk c) {
   }
 }
 
-static void setSt(int slot, St s, const char* fmt, ...) __attribute__((format(printf, 3, 4)));
-static void setSt(int slot, St s, const char* fmt, ...) {
+static void setStV(int slot, St s, bool log, const char* fmt, va_list ap) {
   Rt& r = R[slot];
-  va_list ap;
-  va_start(ap, fmt);
   vsnprintf(r.lastEvent, sizeof(r.lastEvent), fmt, ap);
-  va_end(ap);
   Log::utf8Fix(r.lastEvent);
   if (s == St::Home && r.st != St::Home) r.maxGapMs = 0;
   if (s == St::Unseen && r.st != St::Unseen) {
@@ -50,7 +46,25 @@ static void setSt(int slot, St s, const char* fmt, ...) {
   }
   r.st = s;
   r.stSinceMs = millis();
-  Log::printf("[%s] %s", devName(slot), r.lastEvent);
+  if (log) Log::printf("[%s] %s", devName(slot), r.lastEvent);
+}
+
+static void setSt(int slot, St s, const char* fmt, ...) __attribute__((format(printf, 3, 4)));
+static void setSt(int slot, St s, const char* fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  setStV(slot, s, true, fmt, ap);
+  va_end(ap);
+}
+
+// 재실·미감지 사이 BLE 변화. 위치 기기 ID가 있는 폰은 외출을 SmartThings로 판단하므로
+// 집 안에서 신호가 끊겼다 잡히는 것은 로그에 남기지 않는다 (현황 카드에만 표시)
+static void setStBle(int slot, St s, const char* fmt, ...) __attribute__((format(printf, 3, 4)));
+static void setStBle(int slot, St s, const char* fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  setStV(slot, s, !hasPres(slot), fmt, ap);
+  va_end(ap);
 }
 
 // ---------------------------------------------------------------- 초 단위 RSSI 버퍼
@@ -207,13 +221,16 @@ static void handleReseen(int slot, Rt& r, const Ble::Det& d, const Params& P) {
   uint32_t awaySec = awaySecAt(r, d.ms);
   bool couldBeReturn = hasPres(slot) && awaySec >= P.minAwaySec && d.rssi >= P.arriveRssi && P.autoEnabled;
   if (!couldBeReturn) {
-    setSt(slot, St::Home, "다시 감지 (%d dBm, %lu분 만에)", d.rssi, (unsigned long)(awaySec / 60));
+    setStBle(slot, St::Home, "다시 감지 (%d dBm, %lu분 만에)", d.rssi, (unsigned long)(awaySec / 60));
     return;
   }
-  Chk c = check(slot);
-  const char* why = c == Chk::Stale ? "SmartThings 위치를 조회하지 못해" : "SmartThings 위치가 '집'이라";
-  // 알림은 보내지 않는다 (로그에만). 외출이었는데 못 열었다면 SmartThings 앱으로 열면 된다
-  setSt(slot, St::Home, "다시 감지 (%d dBm, %lu분 만에) — %s 열지 않음", d.rssi, (unsigned long)(awaySec / 60), why);
+  // 알림은 보내지 않는다. 외출이었는데 못 열었다면 SmartThings 앱으로 열면 된다
+  if (check(slot) == Chk::Stale)  // 조회 실패로 못 연 것은 문제라 로그에 남긴다
+    setSt(slot, St::Home, "다시 감지 (%d dBm, %lu분 만에) — SmartThings 위치를 조회하지 못해 열지 않음", d.rssi,
+          (unsigned long)(awaySec / 60));
+  else  // SmartThings가 '집' = 집 안에서 신호만 끊긴 것
+    setStBle(slot, St::Home, "다시 감지 (%d dBm, %lu분 만에) — SmartThings 위치가 '집'이라 열지 않음", d.rssi,
+             (unsigned long)(awaySec / 60));
 }
 
 void onDet(const Ble::Det& d) {
@@ -236,7 +253,7 @@ void onDet(const Ble::Det& d) {
   memcpy(r.lastAddr, d.addr, 6);
 
   switch (r.st) {
-    case St::Unknown: setSt(slot, St::Home, "감지됨 (%d dBm)", d.rssi); break;
+    case St::Unknown: setStBle(slot, St::Home, "감지됨 (%d dBm)", d.rssi); break;
     case St::Unseen: handleReseen(slot, r, d, P); break;
     case St::Away: handleArrival(slot, r, d, P); break;
     case St::Home: break;
@@ -293,7 +310,7 @@ void tick() {
       r.lastExitPeak = peak(r, r.lastSeenMs / 1000, P.exitWindowSec);
       r.awaySinceMs = r.lastSeenMs;
       r.awayExact = true;
-      setSt(slot, St::Unseen, "미감지 %lu초 — 사라지기 직전 최대 %d dBm", (unsigned long)P.absentSec, r.lastExitPeak);
+      setStBle(slot, St::Unseen, "미감지 %lu초 — 사라지기 직전 최대 %d dBm", (unsigned long)P.absentSec, r.lastExitPeak);
     } else if (r.st == St::Unknown && r.lastSeenMs == 0) {
       // 부팅(또는 등록·재활성화) 뒤 한 번도 안 보이면 외출 중일 가능성이 높다
       uint32_t wait = max<uint32_t>(P.minAwaySec, P.absentSec) * 1000UL;
