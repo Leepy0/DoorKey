@@ -5,11 +5,15 @@
 #include "Log.h"
 #include "Net.h"
 #include "Store.h"
+#include "Trace.h"
 
 namespace Presence {
 
 static Rt R[MAX_DEVICES];
 static uint32_t lastUnlockReqMs = 0;
+// 문 열기 지연: 귀가 확정 뒤 unlockDelaySec 동안 기다렸다가 연다 (감지 시각은 확정 순간)
+static bool delayOn[MAX_DEVICES];
+static uint32_t delayDetMs[MAX_DEVICES];
 static uint32_t presNextMs[MAX_DEVICES];  // 다음 SmartThings 위치 조회 시각 (millis)
 
 static const char* devName(int slot) { return Store::devices()[slot].name; }
@@ -39,6 +43,12 @@ static void setStV(int slot, St s, bool log, const char* fmt, va_list ap) {
   vsnprintf(r.lastEvent, sizeof(r.lastEvent), fmt, ap);
   Log::utf8Fix(r.lastEvent);
   if (s == St::Home && r.st != St::Home) r.maxGapMs = 0;
+  if (s != St::Home && (r.st == St::Home || r.st == St::Unknown)) {
+    r.arrFirstMs = 0;
+    r.arrFirstRssi = -127;
+    r.arrAboveMs = 0;
+    r.arrDetN = 0;
+  }
   if (s == St::Unseen && r.st != St::Unseen) {
     r.staleNotified = false;
     Net::presNewEpisode(slot);    // 이전 외출의 '외출' 횟수를 이어 세지 않도록
@@ -166,6 +176,204 @@ static void presPoll(int slot, const Rt& r, uint32_t now) {
     presNextMs[slot] = now + (r.st == St::Unseen ? PRES_POLL_FAST_SEC : PRES_POLL_SLOW_SEC) * 1000UL;
 }
 
+// ---------------------------------------------------------------- 귀가 기록 (Trace)
+//
+// 귀가(또는 미감지 뒤 다시 감지) 판정 순간부터 ARR_TAIL_SEC 뒤에 한 건으로 기록한다.
+// 그 사이 초당 최대 RSSI를 계속 모아, 가장 가까웠던 순간(≈ 현관 통과)과 문이 열린 순간을 비교할 수 있게 한다.
+
+static const uint16_t ARR_HEAD_SEC = 60;  // 판정 전 곡선
+static const uint16_t ARR_TAIL_SEC = 90;  // 판정 후 곡선
+
+struct Ep {
+  bool on = false;
+  bool fromAway = false;
+  bool opened = false;
+  bool ask = false;         // 평가 알림을 보낼지
+  char id[20] = "";
+  char outcome[12] = "";
+  char why[64] = "";        // 열지 않은 이유 (알림용)
+  uint32_t confirmMs = 0, firstMs = 0, aboveMs = 0, awaySec = 0;
+  int8_t firstRssi = -127, confirmRssi = -127;
+  uint16_t detN = 0;
+};
+static Ep E[MAX_DEVICES];
+
+static void curveJson(const Rt& r, uint32_t fromSec, uint32_t toSec, JsonArray a) {
+  for (uint32_t s = fromSec; s <= toSec; s++) a.add(secValid(r, s) ? (int)r.sec[s % 300] : -127);
+}
+
+static uint32_t validFrom(const Rt& r, uint32_t wantSec) {
+  uint32_t lo = r.secHead >= 299 ? r.secHead - 299 : 0;
+  return wantSec < lo ? lo : wantSec;
+}
+
+static void traceSeen(int slot, int8_t rssi) {
+  JsonDocument d;
+  d["ev"] = "seen";
+  d["who"] = devName(slot);
+  d["slot"] = slot;
+  d["rssi"] = rssi;
+  Trace::add(d);
+}
+
+static void traceUnseen(int slot, const Rt& r, const Params& P) {
+  JsonDocument d;
+  d["ev"] = "unseen";
+  d["who"] = devName(slot);
+  d["slot"] = slot;
+  d["exitPeak"] = r.lastExitPeak;
+  d["lastRssi"] = r.lastRssi;
+  d["ema"] = (int)r.ema;
+  d["itv"] = (uint32_t)r.itvEma;
+  d["maxGap"] = r.maxGapMs;
+  d["adv"] = r.advCount;
+  d["absentSec"] = P.absentSec;
+  d["hasPres"] = hasPres(slot);
+  uint32_t last = r.lastSeenMs / 1000;
+  uint32_t from = validFrom(r, last >= 119 ? last - 119 : 0);
+  d["c0"] = (int32_t)(from * 1000) - (int32_t)r.lastSeenMs;  // 곡선 첫 칸의 시작 (마지막 감지 기준 ms)
+  curveJson(r, from, last, d["curve"].to<JsonArray>());
+  Trace::add(d);
+}
+
+static void traceAway(int slot, const Rt& r, const char* how) {
+  JsonDocument d;
+  d["ev"] = "away";
+  d["who"] = devName(slot);
+  d["slot"] = slot;
+  d["how"] = how;  // st / ble / st_fallback / boot / manual
+  d["exact"] = r.awayExact;
+  d["exitPeak"] = r.lastExitPeak;
+  d["afterSec"] = (millis() - r.awaySinceMs) / 1000;  // 마지막 감지부터 외출 확정까지
+  if (hasPres(slot)) {
+    Net::Pres p = Net::pres(slot);
+    d["stVal"] = p.val;
+    d["stSince"] = p.awaySince;
+  }
+  Trace::add(d);
+}
+
+static void epFinish(int slot, uint32_t now);
+
+// 판정 순간: 기록을 시작한다 (ARR_TAIL_SEC 뒤에 epFinish가 한 줄로 쓴다)
+static void epStart(int slot, Rt& r, const Ble::Det& d, bool fromAway, const char* outcome, bool opened,
+                    bool ask, uint32_t awaySec, const char* why = "") {
+  if (E[slot].on) epFinish(slot, d.ms);  // 앞의 것이 아직이면 먼저 마감
+  Ep& e = E[slot];
+  e = Ep();
+  e.on = true;
+  e.fromAway = fromAway;
+  e.opened = opened;
+  e.ask = ask && Store::params().labelAsk;
+  time_t t = time(nullptr);
+  if (t > 1700000000) snprintf(e.id, sizeof(e.id), "%lu-%d", (unsigned long)t, slot);
+  else snprintf(e.id, sizeof(e.id), "m%lu-%d", (unsigned long)(d.ms / 1000), slot);
+  strlcpy(e.outcome, outcome, sizeof(e.outcome));
+  strlcpy(e.why, why, sizeof(e.why));
+  Log::utf8Fix(e.why);
+  e.confirmMs = d.ms;
+  e.confirmRssi = d.rssi;
+  e.firstMs = r.arrFirstMs ? r.arrFirstMs : d.ms;
+  e.firstRssi = r.arrFirstMs ? r.arrFirstRssi : d.rssi;
+  e.aboveMs = r.arrAboveMs;
+  e.detN = r.arrDetN;
+  e.awaySec = awaySec;
+}
+
+static void epFinish(int slot, uint32_t now) {
+  Ep& e = E[slot];
+  if (!e.on) return;
+  e.on = false;
+  const Rt& r = R[slot];
+  const Params& P = Store::params();
+
+  JsonDocument d;
+  d["ev"] = "arrive";
+  d["id"] = e.id;
+  d["who"] = devName(slot);
+  d["slot"] = slot;
+  d["from"] = e.fromAway ? "away" : "unseen";
+  d["outcome"] = e.outcome;
+  d["opened"] = e.opened;
+  d["awaySec"] = e.awaySec;
+  // 시각은 모두 판정 순간 기준 ms (음수 = 판정 전)
+  d["firstDt"] = (int32_t)(e.firstMs - e.confirmMs);
+  d["firstRssi"] = e.firstRssi;
+  if (e.aboveMs) d["aboveDt"] = (int32_t)(e.aboveMs - e.confirmMs);
+  d["detN"] = e.detN;
+  d["rssi"] = e.confirmRssi;
+  JsonObject p = d["params"].to<JsonObject>();
+  p["arrive"] = P.arriveRssi;
+  p["confirm"] = P.confirmCount;
+  p["absent"] = P.absentSec;
+  p["minAway"] = P.minAwaySec;
+  p["exit"] = P.exitRssi;
+  p["delay"] = P.unlockDelaySec;
+
+  int32_t respDt = -1;
+  if (e.opened) {
+    Net::Status ns = Net::status();
+    if (ns.cmdAtMs && (int32_t)(ns.cmdAtMs - e.confirmMs) >= 0 && !strcmp(ns.cmdWho, devName(slot))) {
+      JsonObject u = d["unlock"].to<JsonObject>();
+      u["code"] = ns.cmdCode;
+      u["http"] = ns.cmdHttpMs;
+      u["respDt"] = ns.cmdTotalMs;  // 판정(감지) → 응답
+      u["lockChange"] = ns.lockChangeMs;
+      u["lockVal"] = ns.lockVal;
+      respDt = (int32_t)ns.cmdTotalMs;
+    }
+  }
+
+  // 초당 최대 RSSI 곡선: 판정 ARR_HEAD_SEC 전 ~ 지금
+  uint32_t cSec = e.confirmMs / 1000;
+  uint32_t endSec = now / 1000;
+  uint32_t from = validFrom(r, cSec >= ARR_HEAD_SEC ? cSec - ARR_HEAD_SEC : 0);
+  d["c0"] = (int32_t)(from * 1000) - (int32_t)e.confirmMs;
+  curveJson(r, from, endSec, d["curve"].to<JsonArray>());
+
+  // 가장 가까웠던 순간 (판정 10초 전부터). 같은 최대값이 여럿이면 처음 것
+  int8_t best = -127;
+  uint32_t bestSec = 0;
+  for (uint32_t s = validFrom(r, cSec >= 10 ? cSec - 10 : 0); s <= endSec; s++) {
+    if (secValid(r, s) && r.sec[s % 300] > best) {
+      best = r.sec[s % 300];
+      bestSec = s;
+    }
+  }
+  int32_t peakDt = 0;
+  if (best > -127) {
+    peakDt = (int32_t)(bestSec * 1000 + 500) - (int32_t)e.confirmMs;
+    d["peak"] = best;
+    d["peakDt"] = peakDt;
+    // 최대값 3dB 안쪽인 구간 (현관 앞에 머문 구간 추정)
+    uint32_t a = bestSec, b = bestSec;
+    while (a > 0 && secValid(r, a - 1) && r.sec[(a - 1) % 300] >= best - 3) a--;
+    while (b < endSec && secValid(r, b + 1) && r.sec[(b + 1) % 300] >= best - 3) b++;
+    JsonArray nd = d["nearDt"].to<JsonArray>();
+    nd.add((int32_t)(a * 1000) - (int32_t)e.confirmMs);
+    nd.add((int32_t)(b * 1000 + 999) - (int32_t)e.confirmMs);
+    if (respDt >= 0) d["openToPeak"] = peakDt - respDt;  // +: 가장 가까워지기 전에 열림, -: 지나간 뒤 열림
+  }
+  Trace::add(d, e.opened && (!d["unlock"].is<JsonObject>() || d["unlock"]["code"].as<int>() < 200 ||
+                             d["unlock"]["code"].as<int>() >= 300));
+
+  if (!e.ask) return;
+  char m[200];
+  if (e.opened && respDt >= 0) {
+    int32_t lead = best > -127 ? peakDt - respDt : 0;
+    if (best > -127)
+      snprintf(m, sizeof(m), "%s 귀가 — 감지 후 %.1f초에 열림, 가장 가까웠던 때는 %s %.1f초. 어땠나요?", devName(slot),
+               respDt / 1000.0f, lead >= 0 ? "열린 뒤" : "열리기", fabsf(lead / 1000.0f));
+    else
+      snprintf(m, sizeof(m), "%s 귀가 — 감지 후 %.1f초에 열림. 어땠나요?", devName(slot), respDt / 1000.0f);
+  } else if (e.opened) {
+    snprintf(m, sizeof(m), "%s 귀가 — 문 열기 요청 결과를 못 받음. 어땠나요?", devName(slot));
+  } else {
+    snprintf(m, sizeof(m), "%s 귀가 — 열지 않음 (%s). 맞나요?", devName(slot), e.why);
+  }
+  Net::notifyLabel(m, e.id, e.opened);
+}
+
 // ---------------------------------------------------------------- 판정
 
 static bool inActiveHours(const Params& P) {
@@ -198,21 +406,38 @@ static void handleArrival(int slot, Rt& r, const Ble::Det& d, const Params& P) {
   r.streak = 0;
 
   uint32_t awaySec = awaySecAt(r, d.ms);
+  char why[64];
   if (awaySec < P.minAwaySec) {
+    snprintf(why, sizeof(why), "외출 %lu분으로 짧음", (unsigned long)(awaySec / 60));
+    epStart(slot, r, d, true, "short", false, true, awaySec, why);
     setSt(slot, St::Home, "귀가 — 외출 %lu분으로 짧아 열지 않음", (unsigned long)(awaySec / 60));
   } else if (P.requireNewAddr && inRecent(r, d.addr)) {
+    epStart(slot, r, d, true, "replay", false, true, awaySec, "외출 전 BLE 주소 (재생 방지)");
     setSt(slot, St::Home, "귀가 — 외출 전 BLE 주소가 다시 나타나 열지 않음 (재생 방지)");
   } else if (!P.autoEnabled) {
+    epStart(slot, r, d, true, "auto_off", false, false, awaySec);
     setSt(slot, St::Home, "귀가 — 자동 열기가 꺼져 있어 열지 않음");
   } else if (!inActiveHours(P)) {
+    epStart(slot, r, d, true, "hours", false, true, awaySec, "허용 시간대 아님");
     setSt(slot, St::Home, "귀가 — 허용 시간대가 아니라 열지 않음");
   } else if (lastUnlockReqMs && d.ms - lastUnlockReqMs < P.cooldownSec * 1000UL) {
+    epStart(slot, r, d, true, "cooldown", false, false, awaySec);  // 같이 들어온 사람: 따로 묻지 않음
     setSt(slot, St::Home, "귀가 — 방금 열려서 다시 열지 않음");
   } else {
     lastUnlockReqMs = d.ms;
-    Net::requestUnlock(devName(slot), d.ms, false);
+    if (P.unlockDelaySec) {
+      delayOn[slot] = true;
+      delayDetMs[slot] = d.ms;
+    } else {
+      Net::requestUnlock(devName(slot), d.ms, false);
+    }
     Led::set(0, 60, 0, 3000);
-    setSt(slot, St::Home, "귀가 %d dBm, 외출 %lu분 → 문 열기", d.rssi, (unsigned long)(awaySec / 60));
+    epStart(slot, r, d, true, "open", true, true, awaySec);
+    if (P.unlockDelaySec)
+      setSt(slot, St::Home, "귀가 %d dBm, 외출 %lu분 → %u초 뒤 문 열기", d.rssi, (unsigned long)(awaySec / 60),
+            (unsigned)P.unlockDelaySec);
+    else
+      setSt(slot, St::Home, "귀가 %d dBm, 외출 %lu분 → 문 열기", d.rssi, (unsigned long)(awaySec / 60));
   }
 }
 
@@ -221,11 +446,15 @@ static void handleReseen(int slot, Rt& r, const Ble::Det& d, const Params& P) {
   uint32_t awaySec = awaySecAt(r, d.ms);
   bool couldBeReturn = hasPres(slot) && awaySec >= P.minAwaySec && d.rssi >= P.arriveRssi && P.autoEnabled;
   if (!couldBeReturn) {
+    epStart(slot, r, d, false, "inhome", false, false, awaySec);  // 집 안에서 신호만 끊겼던 것 (기록만)
     setStBle(slot, St::Home, "다시 감지 (%d dBm, %lu분 만에)", d.rssi, (unsigned long)(awaySec / 60));
     return;
   }
-  // 알림은 보내지 않는다. 외출이었는데 못 열었다면 SmartThings 앱으로 열면 된다
-  if (check(slot) == Chk::Stale)  // 조회 실패로 못 연 것은 문제라 로그에 남긴다
+  // 외출이었을 수도 있는 경우: 평가 알림으로 실제로 외출이었는지 묻는다
+  bool stale = check(slot) == Chk::Stale;
+  epStart(slot, r, d, false, stale ? "st_stale" : "st_home", false, true, awaySec,
+          stale ? "SmartThings 위치 조회 실패" : "SmartThings 위치가 '집'");
+  if (stale)  // 조회 실패로 못 연 것은 문제라 로그에 남긴다
     setSt(slot, St::Home, "다시 감지 (%d dBm, %lu분 만에) — SmartThings 위치를 조회하지 못해 열지 않음", d.rssi,
           (unsigned long)(awaySec / 60));
   else  // SmartThings가 '집' = 집 안에서 신호만 끊긴 것
@@ -251,9 +480,20 @@ void onDet(const Ble::Det& d) {
   secAdvance(r, s);
   if (d.rssi > r.sec[s % 300]) r.sec[s % 300] = d.rssi;
   memcpy(r.lastAddr, d.addr, 6);
+  if (r.st == St::Away || r.st == St::Unseen) {  // 귀가 기록: 판정 전까지 받은 신호
+    if (!r.arrFirstMs) {
+      r.arrFirstMs = d.ms;
+      r.arrFirstRssi = d.rssi;
+    }
+    if (!r.arrAboveMs && d.rssi >= P.arriveRssi) r.arrAboveMs = d.ms;
+    if (r.arrDetN < 65535) r.arrDetN++;
+  }
 
   switch (r.st) {
-    case St::Unknown: setStBle(slot, St::Home, "감지됨 (%d dBm)", d.rssi); break;
+    case St::Unknown:
+      traceSeen(slot, d.rssi);
+      setStBle(slot, St::Home, "감지됨 (%d dBm)", d.rssi);
+      break;
     case St::Unseen: handleReseen(slot, r, d, P); break;
     case St::Away: handleArrival(slot, r, d, P); break;
     case St::Home: break;
@@ -267,25 +507,35 @@ void onDet(const Ble::Det& d) {
 static void confirmAway(int slot, Rt& r, const Params& P, uint32_t now) {
   if (!hasPres(slot)) {
     // 위치 기기 없음: 현관으로 나가는 강한 신호가 있었을 때만 외출
-    if (r.awayExact && r.lastExitPeak >= P.exitRssi)
+    if (r.awayExact && r.lastExitPeak >= P.exitRssi) {
       setSt(slot, St::Away, "외출 — 사라지기 직전 %d dBm (현관 통과로 판단)", r.lastExitPeak);
+      traceAway(slot, r, "ble");
+    }
     return;
   }
   Net::Pres p = Net::pres(slot);
   if (p.val == 0 && p.awayRun >= PRES_CONFIRM_N && awayMatches(r, p, now)) {
     String at = p.awaySince ? Log::stamp(p.awaySince, 0) : String("시각 모름");
     setSt(slot, St::Away, "외출 — SmartThings 위치 '외출' 확인 (%s부터)", at.c_str());
+    traceAway(slot, r, "st");
     return;
   }
   if (!presStale(r, p, now)) return;
   if (P.presFallback) {
-    if (r.awayExact && r.lastExitPeak >= P.exitRssi)
+    if (r.awayExact && r.lastExitPeak >= P.exitRssi) {
       setSt(slot, St::Away, "외출 — SmartThings 조회 안 됨, 사라지기 직전 %d dBm으로 판단", r.lastExitPeak);
+      traceAway(slot, r, "st_fallback");
+    }
     return;
   }
   if (!r.staleNotified) {
     r.staleNotified = true;
     Log::printf("[%s] SmartThings 위치를 조회하지 못해 외출로 바꾸지 않음 (귀가해도 문이 열리지 않음)", devName(slot));
+    JsonDocument tr;
+    tr["ev"] = "stale";
+    tr["who"] = devName(slot);
+    tr["slot"] = slot;
+    Trace::add(tr, true);
     char m[200];
     snprintf(m, sizeof(m), "%s 외출 확인 불가 — SmartThings 위치를 조회하지 못해 귀가해도 문이 열리지 않습니다. 웹 UI에서 SmartThings 상태를 확인하세요.", devName(slot));
     Net::notify(m);
@@ -311,6 +561,7 @@ void tick() {
       r.awaySinceMs = r.lastSeenMs;
       r.awayExact = true;
       setStBle(slot, St::Unseen, "미감지 %lu초 — 사라지기 직전 최대 %d dBm", (unsigned long)P.absentSec, r.lastExitPeak);
+      traceUnseen(slot, r, P);
     } else if (r.st == St::Unknown && r.lastSeenMs == 0) {
       // 부팅(또는 등록·재활성화) 뒤 한 번도 안 보이면 외출 중일 가능성이 높다
       uint32_t wait = max<uint32_t>(P.minAwaySec, P.absentSec) * 1000UL;
@@ -319,9 +570,17 @@ void tick() {
         r.awayExact = false;
         r.lastExitPeak = -127;
         if (hasPres(slot)) setSt(slot, St::Unseen, "시작 후 계속 미감지 — SmartThings 위치로 외출 확인");
-        else setSt(slot, St::Away, "시작 후 계속 미감지 → 외출로 간주");
+        else {
+          setSt(slot, St::Away, "시작 후 계속 미감지 → 외출로 간주");
+          traceAway(slot, r, "boot");
+        }
       }
     }
+    if (delayOn[slot] && now - delayDetMs[slot] >= P.unlockDelaySec * 1000UL) {
+      delayOn[slot] = false;
+      Net::requestUnlock(devName(slot), delayDetMs[slot], false);
+    }
+    if (E[slot].on && now - E[slot].confirmMs >= ARR_TAIL_SEC * 1000UL) epFinish(slot, now);
     if (r.st == St::Unseen) confirmAway(slot, r, P, now);
     if (r.st == St::Away) anyAway = true;
     presPoll(slot, r, now);
@@ -333,6 +592,8 @@ void resetSlot(int slot) {
   if (slot < 0 || slot >= MAX_DEVICES) return;
   R[slot] = Rt();
   R[slot].stSinceMs = millis();
+  E[slot].on = false;
+  delayOn[slot] = false;
   presNextMs[slot] = 0;
   Net::presReset(slot);
 }
@@ -343,6 +604,7 @@ bool forceState(int slot, bool away) {
     R[slot].awaySinceMs = millis();
     R[slot].awayExact = false;
     setSt(slot, St::Away, "수동으로 외출 설정 (귀가하면 문 열기)");
+    traceAway(slot, R[slot], "manual");
   } else {
     setSt(slot, St::Home, "수동으로 재실 설정");
   }

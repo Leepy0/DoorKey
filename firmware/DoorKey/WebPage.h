@@ -202,6 +202,12 @@ dialog .row button{flex:1}
    <div class="help">이 토픽에 <b>update</b>(새 버전 설치), <b>check</b>(확인만), <b>status</b>, <b>reboot</b>를 보내면 2분 안에 실행하고 결과를 알림 토픽으로 답합니다. 알림 토픽과 다른, 추측하기 어려운 이름을 쓰세요. 토픽을 아는 사람은 누구나 보낼 수 있으므로 문 열기 명령은 없습니다.</div>
    <div id="cmdState" class="mute small mt"></div>
    <div class="row mt"><button class="b" onclick="saveCmd(this)">저장</button></div></div>
+  <div class="card"><h2>귀가 기록 (Google Drive)</h2>
+   <label>업로드 URL (Apps Script 웹 앱)</label><input id="trace" class="mono" placeholder="https://script.google.com/macros/s/…/exec?k=비밀값">
+   <div class="help">귀가·외출·로그를 기기에 하루 한 파일로 남기고(재부팅해도 유지), 이 주소가 있으면 15분마다 Drive로 올립니다. 외출 중인 사람이 있으면 미룹니다. 설치는 README의 '귀가 기록' 참고. 비우면 기기에만 저장합니다.</div>
+   <div id="traceState" class="mute small mt"></div>
+   <div class="row mt"><button class="b" onclick="saveTrace(this)">저장</button><button class="b" onclick="post('/api/trace/upload',{},this)">지금 올리기</button><button class="b" onclick="loadTraceFiles(this)">파일 목록</button></div>
+   <div id="traceFiles" class="kv mt"></div></div>
   <div class="card"><h2>Wi-Fi</h2>
    <div class="grid"><div><label>SSID (2.4GHz)</label><input id="wSsid"></div><div><label>비밀번호</label><input id="wPass" type="password"></div></div>
    <div class="row mt"><button class="b" onclick="saveWifi(this)">저장 후 재부팅</button></div></div>
@@ -358,6 +364,7 @@ function renderSys(){$("sysInfo").innerHTML=[["IP",S.ip],["Wi-Fi",S.ssid+(S.rssi
  $("updBox").innerHTML=[["현재 버전",S.fw],["최신 릴리스",u.latest||"—"],["마지막 확인",u.checkedAgo<0?"—":ago(u.checkedAgo)],["상태",(UST[u.st]||u.st)+(u.st=="error"&&u.err?" — "+u.err:"")],...(u.notes&&u.st=="available"?[["변경 내용",u.notes]]:[])].map(([k,v])=>`<div>${k}</div><div>${esc(v)}</div>`).join("");
  const h=S.st.hb||{};$("hbState").textContent=!h.on?"꺼짐":h.ago<0?"아직 보내지 않음":`마지막 전송 ${ago(h.ago)} · `+(h.code>=200&&h.code<300?"성공":`실패 (HTTP ${h.code}, 연속 ${h.fails}회)`);
  const cm=S.st.ntfyCmd||{};$("cmdState").textContent=!cm.on?"꺼짐":cm.ago<0?"아직 확인하지 않음":`마지막 확인 ${ago(cm.ago)}`+(cm.code==200?"":` · 실패 (HTTP ${cm.code})`)+(cm.last?` · ${cm.last}`:"");
+ const tr=S.st.trace||{};$("traceState").textContent=!tr.mounted?"저장소(FATFS)를 쓸 수 없음 — Partition Scheme 확인":`파일 ${tr.files}개 · ${tr.usedKB}/${tr.totalKB}KB · 이번 부팅 ${tr.lines}줄`+(tr.dropped?` (버림 ${tr.dropped})`:"")+(!tr.on?" · 업로드 꺼짐":` · 미업로드 ${(tr.pending/1024).toFixed(1)}KB`+(tr.ago<0?" · 아직 올리지 않음":` · 마지막 ${ago(tr.ago)} ${tr.msg}`));
  const ub=$("updBtn");ub.classList.toggle("hide",u.st!="available");if(u.st=="available"&&!ub.classList.contains("busy"))ub.textContent=`v${u.latest} 설치`}
 
 const PF=[["귀가 — 외출 중인 폰이 현관에 왔는가"],
@@ -370,16 +377,18 @@ const PF=[["귀가 — 외출 중인 폰이 현관에 왔는가"],
  ["exitWindowSec","이탈 판정 구간 (초)","사라지기 전 이 시간 동안의 최대 신호를 봅니다. 최대 300."],
  ["문 열기 제한"],
  ["minAwaySec","최소 외출 (초)","이보다 짧은 외출은 귀가해도 열지 않습니다."],
+ ["unlockDelaySec","문 열기 지연 (초)","귀가로 확정한 뒤 이만큼 기다렸다가 엽니다. 엘리베이터 문이 열리자마자 풀려 버린다면 엘리베이터에서 현관까지 걷는 시간으로 맞추세요. 0~30."],
  ["cooldownSec","다시 열기 간격 (초)","문을 연 뒤 이 시간 안에는 다시 열지 않습니다. 둘이 같이 올 때 한 번만 열립니다."],
  ["activeFrom","허용 시작 (시)","0~23"],["activeTo","허용 종료 (시)","1~24. 0~24면 항상 허용"],
  ["requireNewAddr","재생 공격 방지","외출 전에 보던 블루투스 주소가 다시 나타나면 열지 않습니다. 폰 주소는 약 15분마다 바뀌므로 그보다 짧은 외출은 안 열릴 수 있습니다.","b"],
  ["기타"],
- ["keepWarm","연결 미리 유지","외출 중인 사람이 있으면 SmartThings 연결을 열어 둬 문이 더 빨리 열립니다.","b"]];
+ ["keepWarm","연결 미리 유지","외출 중인 사람이 있으면 SmartThings 연결을 열어 둬 문이 더 빨리 열립니다.","b"],
+ ["labelAsk","귀가 평가 알림","귀가할 때마다 '일찍 / 정상 / 늦음'(열지 않았으면 '열렸어야 함 / 맞음') 버튼이 달린 알림을 보냅니다. 누른 값은 귀가 기록에 남아 설정을 맞추는 데 씁니다. 버튼은 알림 URL과 명령 토픽이 둘 다 있어야 동작합니다.","b"]];
 function renderParams(){$("pForm").innerHTML=PF.map(([k,t,h,ty])=>t===undefined?`<h3>${k}</h3>`:ty=="b"?`<div><label class="ck"><input type="checkbox" id="p_${k}" ${CFG.params[k]?"checked":""}> ${t}</label><div class="help">${h}</div></div>`
  :`<div><label>${t}</label><input id="p_${k}" type="number" inputmode="numeric" value="${CFG.params[k]}"><div class="help">${h}</div></div>`).join("");
  $("p_presFallback").checked=!!CFG.params.presFallback}
 async function loadCfg(){try{CFG=await api("/api/config");renderParams();const s=CFG.st;$("sCid").value=s.clientId;$("sCsec").value="";$("sCsec").placeholder=s.hasSecret?"(저장됨 — 바꿀 때만 입력)":"";$("sRedir").value=s.redirect;
- $("sDev").value=s.deviceId;$("sComp").value=s.component;$("sCap").value=s.capability;$("sCmd").value=s.command;$("sArgs").value=s.args;$("ntfy").value=CFG.ntfy;$("hb").value=CFG.hb||"";$("cmd").value=CFG.cmd||"";$("wSsid").value=CFG.wifiSsid;authLink()}catch(e){toast("설정 읽기 실패 — "+errText(e))}}
+ $("sDev").value=s.deviceId;$("sComp").value=s.component;$("sCap").value=s.capability;$("sCmd").value=s.command;$("sArgs").value=s.args;$("ntfy").value=CFG.ntfy;$("hb").value=CFG.hb||"";$("cmd").value=CFG.cmd||"";$("trace").value=CFG.trace||"";$("wSsid").value=CFG.wifiSsid;authLink()}catch(e){toast("설정 읽기 실패 — "+errText(e))}}
 function authLink(){const cid=$("sCid").value.trim(),r=$("sRedir").value.trim();$("authLink").href=`https://api.smartthings.com/oauth/authorize?client_id=${encodeURIComponent(cid)}&response_type=code&redirect_uri=${encodeURIComponent(r)}&scope=${encodeURIComponent("r:devices:* x:devices:*")}`}
 ["sCid","sRedir"].forEach(i=>$(i).addEventListener("input",authLink));
 function saveParams(btn){const o={};PF.forEach(([k,t,,ty])=>{if(t===undefined)return;const e=$("p_"+k);o[k]=ty=="b"?e.checked:parseInt(e.value,10)});post("/api/params",o,btn)}
@@ -394,6 +403,8 @@ function addManual(btn){post("/api/device/add",{name:$("mName").value.trim(),irk
 function saveNtfy(btn){post("/api/ntfy",{url:$("ntfy").value.trim()},btn)}
 function saveHb(btn){post("/api/hb",{url:$("hb").value.trim()},btn)}
 function saveCmd(btn){post("/api/cmd",{url:$("cmd").value.trim()},btn)}
+function saveTrace(btn){post("/api/trace",{url:$("trace").value.trim()},btn)}
+async function loadTraceFiles(btn){try{const a=await api("/api/trace/files",undefined,8000);$("traceFiles").innerHTML=a.length?a.map(f=>`<div><a href="/api/trace/file?d=${f.d}" download="doorkey-${f.d}.jsonl">${f.d}</a></div><div>${(f.size/1024).toFixed(1)}KB${f.up<f.size?` · 미업로드 ${((f.size-f.up)/1024).toFixed(1)}KB`:""}</div>`).join(""):"<div>기록 없음</div><div></div>"}catch(e){toast("목록 읽기 실패 — "+errText(e))}}
 async function saveWifi(btn){if(await ask({title:"Wi-Fi 변경",msg:"저장 후 재부팅합니다. SSID나 비밀번호가 틀리면 DoorKey-Setup AP에 접속해 다시 설정해야 합니다.",ok:"저장 후 재부팅",danger:false}))post("/api/wifi",{ssid:$("wSsid").value,pass:$("wPass").value},btn)}
 function saveAdmin(btn){const p=$("aPass").value;if(p.length<6)return toast("비밀번호는 6자 이상이어야 합니다");post("/api/admin",{pass:p},btn).then(j=>{if(j){$("aPass").value="";toast("변경됨 — 새 비밀번호로 다시 로그인")}})}
 async function doImport(btn){const f=$("impFile").files[0];if(!f)return toast("백업 파일(.json)을 먼저 고르세요");let o;try{o=JSON.parse(await f.text())}catch(e){return toast("백업 파일 형식이 아닙니다 (JSON 오류)")}

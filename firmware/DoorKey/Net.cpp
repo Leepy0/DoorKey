@@ -8,10 +8,11 @@
 #include "Log.h"
 #include "Ota.h"
 #include "Store.h"
+#include "Trace.h"
 
 namespace Net {
 
-enum class JobType : uint8_t { Unlock, TestUnlock, Exchange, Refresh, Check, Notify, TestNotify, UpdCheck, UpdInstall, Presence, Heartbeat, CmdPoll };
+enum class JobType : uint8_t { Unlock, TestUnlock, Exchange, Refresh, Check, Notify, TestNotify, UpdCheck, UpdInstall, Presence, Heartbeat, CmdPoll, NotifyLabel, TraceUpload };
 
 struct Job {
   JobType type;
@@ -248,6 +249,64 @@ static String buildCommand(const StConf& c) {
   return body;
 }
 
+// ---------------------------------------------------------------- 도어락 상태 (귀가 기록용)
+
+struct LockPoll {
+  char val[24] = "";
+  int32_t changeMs = -1;
+  uint32_t ts = 0;
+};
+
+static uint32_t parseIso(const char* s);
+
+// 상태 응답 {"lock":{"value":"unlocked","timestamp":"..."}} 같은 형태에서 첫 속성의 값과 시각
+static bool lockValue(const String& resp, char* val, size_t n, uint32_t& ts) {
+  JsonDocument doc;
+  if (deserializeJson(doc, resp) || !doc.is<JsonObject>()) return false;
+  for (JsonPair kv : doc.as<JsonObject>()) {
+    JsonVariant v = kv.value()["value"];
+    if (v.isNull()) continue;
+    if (v.is<const char*>()) strlcpy(val, v.as<const char*>(), n);
+    else snprintf(val, n, "%s", v.as<String>().c_str());
+    ts = parseIso(kv.value()["timestamp"] | "");
+    return true;
+  }
+  return false;
+}
+
+// 문 열기 성공 뒤 1초 간격으로 최대 6번 상태를 읽어, 값이 바뀌는 시점을 잰다.
+// 다른 네트워크 작업(특히 다른 사람 문 열기)이 기다리면 바로 그만둔다
+static void pollLock(const StConf& c, uint32_t t0, LockPoll& lp, JsonArray out) {
+  String path = "/v1/devices/" + c.deviceId + "/components/" + c.component + "/capabilities/" + c.capability + "/status";
+  String first;
+  for (int i = 0; i < 6; i++) {
+    if (i) vTaskDelay(pdMS_TO_TICKS(1000));
+    if (uxQueueMessagesWaiting(q)) break;
+    StTokens t = Store::getTokens();
+    String resp;
+    int code = apiRequest("GET", path, "", nullptr, "Bearer " + t.access, resp);
+    JsonArray row = out.add<JsonArray>();
+    row.add(millis() - t0);
+    char v[24] = "";
+    uint32_t ts = 0;
+    if (code != 200 || !lockValue(resp, v, sizeof(v), ts)) {
+      row.add(code);
+      if (code != 200) break;  // 이 capability는 상태를 못 읽음
+      continue;
+    }
+    row.add(v);
+    row.add(ts);
+    strlcpy(lp.val, v, sizeof(lp.val));
+    lp.ts = ts;
+    if (i == 0) {
+      first = v;
+    } else if (first != v) {
+      lp.changeMs = (int32_t)(millis() - t0);
+      break;
+    }
+  }
+}
+
 static void doUnlock(const Job& j) {
   StConf c = Store::getSt();
   StTokens t = Store::getTokens();
@@ -269,6 +328,18 @@ static void doUnlock(const Job& j) {
   uint32_t httpMs = millis() - t0;
   uint32_t totalMs = millis() - j.detectMs;
   bool ok = code >= 200 && code < 300;
+
+  JsonDocument tr;
+  tr["ev"] = "unlock";
+  tr["who"] = j.who;
+  tr["test"] = j.type == JobType::TestUnlock;
+  tr["code"] = code;
+  tr["http"] = httpMs;
+  tr["total"] = totalMs;
+  tr["warm"] = httpMs < 700;  // 대략: TLS 핸드셰이크를 건너뛰었는가
+  if (!ok) tr["resp"] = resp.substring(0, 200);
+  LockPoll lp;
+  if (ok) pollLock(c, t0, lp, tr["lock"].to<JsonArray>());
   {
     SLock l;
     S.cmdCode = code;
@@ -279,7 +350,12 @@ static void doUnlock(const Job& j) {
     strlcpy(S.cmdWho, j.who, sizeof(S.cmdWho));
     strlcpy(S.cmdBody, resp.c_str(), sizeof(S.cmdBody));
     Log::utf8Fix(S.cmdBody);
+    strlcpy(S.lockVal, lp.val, sizeof(S.lockVal));
+    S.lockChangeMs = lp.changeMs;
+    S.lockTs = lp.ts;
   }
+  tr["lockChange"] = lp.changeMs;
+  Trace::add(tr, !ok);
   Log::printf("문 열기%s [%s] HTTP %d — 요청 %lums, 감지 후 %lums", j.type == JobType::TestUnlock ? "(테스트)" : "",
               j.who, code, (unsigned long)httpMs, (unsigned long)totalMs);
   if (!ok) Log::printf("응답: %.100s", resp.c_str());
@@ -382,6 +458,17 @@ static void doPresence(const Job& j) {
       }
     }
   }
+  if ((val >= 0 && val != prevVal) || (val < 0 && !prevErr)) {
+    JsonDocument tr;
+    tr["ev"] = "pres";
+    tr["who"] = j.who;
+    tr["slot"] = slot;
+    tr["val"] = val;
+    tr["since"] = since;
+    tr["code"] = code;
+    if (err[0]) tr["err"] = err;
+    Trace::add(tr);
+  }
   if (val >= 0 && val != prevVal) {
     String at = since ? Log::stamp(since, 0) : String("시각 모름");
     Log::printf("[%s] SmartThings 위치: %s (%s부터)", j.who, val ? "집" : "외출", at.c_str());
@@ -417,6 +504,60 @@ static void sendNotify(const char* msg, const char* click) {
   int code = http.POST((uint8_t*)msg, strlen(msg));
   http.end();
   if (code < 200 || code >= 300) Log::printf("알림 전송 실패 (HTTP %d)", code);
+}
+
+// ntfy JSON 게시로 버튼 달린 알림. https://ntfy.sh/토픽 → 서버 https://ntfy.sh 에 {"topic":"토픽",...}
+static void sendNotifyLabel(const char* msg, const char* ep, bool opened) {
+  String url = Store::ntfyUrl();
+  String cmd = Store::cmdUrl();
+  if (url.isEmpty()) return;
+  int qp = url.indexOf('?');
+  if (qp >= 0) url.remove(qp);
+  while (url.endsWith("/")) url.remove(url.length() - 1);
+  int slash = url.lastIndexOf('/');
+  if (cmd.isEmpty() || slash < 8) return sendNotify(msg, nullptr);  // 버튼을 못 달면 그냥 알림
+  String server = url.substring(0, slash), topic = url.substring(slash + 1);
+
+  JsonDocument d;
+  d["topic"] = topic;
+  d["title"] = "DoorKey 귀가";
+  d["message"] = msg;
+  d["tags"].add(opened ? "door" : "no_entry_sign");
+  JsonArray acts = d["actions"].to<JsonArray>();
+  static const char* const KO[] = {"일찍", "정상", "늦음"};
+  static const char* const KE[] = {"early", "ok", "late"};
+  static const char* const NO[] = {"열렸어야 함", "안 연 게 맞음"};
+  static const char* const NE[] = {"miss", "right"};
+  int n = opened ? 3 : 2;
+  for (int i = 0; i < n; i++) {
+    JsonObject a = acts.add<JsonObject>();
+    a["action"] = "http";
+    a["label"] = opened ? KO[i] : NO[i];
+    a["url"] = cmd;
+    a["method"] = "POST";
+    a["body"] = String("label ") + ep + " " + (opened ? KE[i] : NE[i]);
+    a["clear"] = true;
+  }
+  String body;
+  serializeJson(d, body);
+
+  HTTPClient http;
+  http.setConnectTimeout(5000);
+  http.setTimeout(6000);
+  NetworkClientSecure sc;
+  NetworkClient plain;
+  bool began;
+  if (server.startsWith("https://")) {
+    sc.setInsecure();
+    began = http.begin(sc, server);
+  } else {
+    began = http.begin(plain, server);
+  }
+  if (!began) return;
+  http.addHeader("Content-Type", "application/json");
+  int code = http.POST(body);
+  http.end();
+  if (code < 200 || code >= 300) Log::printf("귀가 평가 알림 전송 실패 (HTTP %d)", code);
 }
 
 // ---------------------------------------------------------------- Heartbeat
@@ -573,14 +714,27 @@ static void pollCmd() {
     const char* ev = doc["event"] | "";
     if (strcmp(ev, "message") != 0) continue;
     lastId = doc["id"] | "";
-    pending = doc["message"] | "";  // 여러 개가 쌓였으면 마지막 것만 실행
+    String m = doc["message"] | "";
+    m.trim();
+    if (m.startsWith("label ")) {  // 귀가 평가 버튼: 쌓인 것을 모두 기록
+      int sp = m.indexOf(' ', 6);
+      JsonDocument tr;
+      tr["ev"] = "label";
+      tr["ep"] = sp > 0 ? m.substring(6, sp) : m.substring(6);
+      tr["kind"] = sp > 0 ? m.substring(sp + 1) : String("");
+      tr["at"] = doc["time"] | 0;  // 버튼을 누른 시각 (ntfy 서버 기준)
+      Trace::add(tr, true);
+      setCmdLast(("평가 기록: " + m.substring(6)).c_str());
+      continue;
+    }
+    pending = m;  // 명령이 여러 개 쌓였으면 마지막 것만 실행
   }
   if (lastId.isEmpty()) {
     setCmdLast("새 메시지 없음");
     return;
   }
   Store::setCmdSince(lastId);  // 실행 전에 저장: 재부팅 명령이 반복되지 않도록
-  runCmd(pending);
+  if (pending.length()) runCmd(pending);
 }
 
 static void cmdLoop() {
@@ -671,6 +825,8 @@ static void handle(const Job& j) {
       pollCmd();
       nextCmdMs = millis() + CMD_POLL_SEC * 1000UL;
       break;
+    case JobType::NotifyLabel: sendNotifyLabel(j.text, j.who, j.slot != 0); break;
+    case JobType::TraceUpload: Trace::uploadLoop(true); break;
   }
 }
 
@@ -701,6 +857,7 @@ static void task(void*) {
       heartbeatLoop();
       cmdLoop();
       if (!anyAway) Ota::periodic();  // 외출 중엔 업데이트 확인을 미룬다 (귀가 순간 문 열기와 겹치지 않게)
+      if (!anyAway) Trace::uploadLoop();  // 귀가 기록 업로드도 같은 이유로 외출 중엔 미룬다
     }
   }
 }
@@ -746,6 +903,22 @@ void notify(const char* msg, const char* click) {
   j.type = JobType::Notify;
   strlcpy(j.link, click ? click : "", sizeof(j.link));
   strlcpy(j.text, msg, sizeof(j.text));
+  push(j);
+}
+
+void notifyLabel(const char* msg, const char* ep, bool opened) {
+  Job j = {};
+  j.type = JobType::NotifyLabel;
+  j.slot = opened ? 1 : 0;
+  strlcpy(j.text, msg, sizeof(j.text));
+  Log::utf8Fix(j.text);
+  strlcpy(j.who, ep, sizeof(j.who));
+  push(j);
+}
+
+void requestTraceUpload() {
+  Job j = {};
+  j.type = JobType::TraceUpload;
   push(j);
 }
 

@@ -24,6 +24,7 @@
 #include "Ota.h"
 #include "Presence.h"
 #include "Store.h"
+#include "Trace.h"
 #include "Web.h"
 
 static bool apOn = false;
@@ -107,7 +108,15 @@ void setup() {
   Serial.begin(115200);
   delay(300);
   Log::begin();
+  Trace::begin();  // 내장 FATFS에 귀가 기록 (Log도 여기로 복사된다)
   Log::printf("DoorKey %s 부팅", FW_VERSION);
+  {
+    JsonDocument d;
+    d["ev"] = "boot";
+    d["fw"] = FW_VERSION;
+    d["reset"] = (int)esp_reset_reason();
+    Trace::add(d);
+  }
   Ota::bootCheck();  // 업데이트 직후 반복 재부팅이면 여기서 이전 버전으로 되돌린다
   Led::set(20, 20, 20, 1000);
 

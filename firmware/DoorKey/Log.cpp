@@ -1,6 +1,7 @@
 #include "Log.h"
 #include <time.h>
 #include <stdarg.h>
+#include "Trace.h"
 
 namespace Log {
 
@@ -76,6 +77,7 @@ void printf(const char* fmt, ...) {
   if (mtx) xSemaphoreGive(mtx);
 
   Serial.printf("[%s] %s\n", stamp(e.epoch, e.ms).c_str(), e.msg);
+  Trace::addLog(e.msg);  // 재부팅해도 남도록 파일에도 (기록 태스크가 쓴다)
 }
 
 int copySince(uint32_t since, Entry* out, int max) {

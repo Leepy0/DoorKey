@@ -32,10 +32,12 @@ void paramsToJson(JsonObject o) {
   o["minAwaySec"] = P.minAwaySec;
   o["requireNewAddr"] = P.requireNewAddr;
   o["cooldownSec"] = P.cooldownSec;
+  o["unlockDelaySec"] = P.unlockDelaySec;
   o["activeFrom"] = P.activeFrom;
   o["activeTo"] = P.activeTo;
   o["keepWarm"] = P.keepWarm;
   o["presFallback"] = P.presFallback;
+  o["labelAsk"] = P.labelAsk;
 }
 
 // 범위 검사 후 반영. 없는 키는 유지
@@ -61,6 +63,7 @@ bool paramsFromJson(JsonObjectConst o, String& err) {
   takeBool(o, "requireNewAddr", n.requireNewAddr);
   takeBool(o, "keepWarm", n.keepWarm);
   takeBool(o, "presFallback", n.presFallback);
+  takeBool(o, "labelAsk", n.labelAsk);
   if (!takeInt(o, "arriveRssi", n.arriveRssi, -100, -30, err)) return false;
   if (!takeInt(o, "confirmCount", n.confirmCount, 1, 5, err)) return false;
   if (!takeInt(o, "exitRssi", n.exitRssi, -100, -30, err)) return false;
@@ -68,6 +71,7 @@ bool paramsFromJson(JsonObjectConst o, String& err) {
   if (!takeInt(o, "absentSec", n.absentSec, 20, 1800, err)) return false;
   if (!takeInt(o, "minAwaySec", n.minAwaySec, 0, 7200, err)) return false;
   if (!takeInt(o, "cooldownSec", n.cooldownSec, 5, 600, err)) return false;
+  if (!takeInt(o, "unlockDelaySec", n.unlockDelaySec, 0, 30, err)) return false;
   if (!takeInt(o, "activeFrom", n.activeFrom, 0, 23, err)) return false;
   if (!takeInt(o, "activeTo", n.activeTo, 1, 24, err)) return false;
   P = n;
@@ -293,6 +297,15 @@ void setCmdUrl(const String& u) {
   prefs.putString("cmd", u);
   prefs.remove("cmd_since");  // 토픽이 바뀌면 처음부터
 }
+String traceUrl() {
+  Lock l;
+  return prefs.getString("trace", "");
+}
+void setTraceUrl(const String& u) {
+  Lock l;
+  prefs.putString("trace", u);
+}
+
 String cmdSince() {
   Lock l;
   return prefs.getString("cmd_since", "");
@@ -331,6 +344,7 @@ void exportJson(JsonDocument& doc) {
   root["ntfy"] = ntfyUrl();
   root["hb"] = hbUrl();
   root["cmd"] = cmdUrl();
+  root["trace"] = traceUrl();
 }
 
 bool importJson(JsonDocument& doc, String& err) {
@@ -383,6 +397,7 @@ bool importJson(JsonDocument& doc, String& err) {
   if (root["ntfy"].is<const char*>()) setNtfyUrl(root["ntfy"].as<const char*>());
   if (root["hb"].is<const char*>()) setHbUrl(root["hb"].as<const char*>());
   if (root["cmd"].is<const char*>()) setCmdUrl(root["cmd"].as<const char*>());
+  if (root["trace"].is<const char*>()) setTraceUrl(root["trace"].as<const char*>());
   return true;
 }
 

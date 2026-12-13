@@ -19,6 +19,10 @@ struct Status {
   uint32_t cmdAtMs;
   char cmdWho[40];
   char cmdBody[160];
+  // 문 열기 뒤 도어락 상태 조회 (귀가 기록용)
+  char lockVal[24];        // 마지막으로 읽은 값 (빈 값 = 못 읽음)
+  int32_t lockChangeMs;    // 요청 시작부터 값이 바뀐 것을 처음 본 시각까지 (-1 = 못 봄)
+  uint32_t lockTs;         // SmartThings가 알려준 그 값의 시각 (epoch, 0 = 모름)
   // 연결 유지
   bool warm;
   uint32_t warmConnects;
@@ -59,6 +63,10 @@ void requestRefresh();
 void requestCheck();  // 대상 기기 상태 조회로 토큰·deviceId 확인
 void notify(const char* msg, const char* click = nullptr);  // click: 알림을 누르면 열 URL
 void requestTestNotify();
+// 귀가 평가 알림: 명령 토픽이 있으면 버튼(누르면 명령 토픽에 'label <ep> <kind>' 발행)을 단다
+// opened: true면 일찍/정상/늦음, false면 열렸어야 함/맞음
+void notifyLabel(const char* msg, const char* ep, bool opened);
+void requestTraceUpload();  // 귀가 기록을 지금 올린다
 void requestHeartbeat();  // 지금 바로 한 번 전송 (설정 저장·테스트용)
 void requestCmdPoll();    // ntfy 명령 토픽을 지금 확인
 void requestUpdCheck();    // 펌웨어 업데이트 확인

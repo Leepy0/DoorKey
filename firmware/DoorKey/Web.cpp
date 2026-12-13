@@ -11,6 +11,7 @@
 #include "Ota.h"
 #include "Presence.h"
 #include "Store.h"
+#include "Trace.h"
 #include "WebPage.h"
 
 #ifndef FW_VERSION
@@ -197,6 +198,19 @@ static void hStatus() {
   cm["ago"] = agoSec(ns.ntfyAtMs);
   cm["code"] = ns.ntfyCode;
   cm["last"] = ns.ntfyLast;
+  Trace::Info ti = Trace::info();
+  JsonObject tr = st["trace"].to<JsonObject>();
+  tr["mounted"] = ti.mounted;
+  tr["on"] = !Store::traceUrl().isEmpty();
+  tr["files"] = ti.files;
+  tr["usedKB"] = ti.usedKB;
+  tr["totalKB"] = ti.totalKB;
+  tr["pending"] = ti.pendingBytes;
+  tr["lines"] = ti.lines;
+  tr["dropped"] = ti.dropped;
+  tr["ago"] = agoSec(ti.upAtMs);
+  tr["code"] = ti.upCode;
+  tr["msg"] = ti.upMsg;
 
   Ota::Info oi = Ota::info();
   JsonObject u = d["upd"].to<JsonObject>();
@@ -249,6 +263,7 @@ static void hConfig() {
   d["ntfy"] = Store::ntfyUrl();
   d["hb"] = Store::hbUrl();
   d["cmd"] = Store::cmdUrl();
+  d["trace"] = Store::traceUrl();
   d["wifiSsid"] = Store::wifiSsid();
   sendJson(d);
 }
@@ -440,6 +455,35 @@ static void hCmd() {
   ok(u.length() ? "저장됨 — 2분마다 확인합니다" : "저장됨 — 명령 수신 끔");
 }
 
+static void hTrace() {
+  if (!auth()) return;
+  JsonDocument d;
+  if (!body(d)) return;
+  String u = d["url"] | "";
+  u.trim();
+  if (u.length() && !u.startsWith("https://")) return fail("https:// 로 시작해야 합니다");
+  Store::setTraceUrl(u);
+  if (u.length()) Net::requestTraceUpload();
+  ok(u.length() ? "저장됨 — 지금 한 번 올립니다" : "저장됨 — 기기에만 저장");
+}
+
+static void hTraceFiles() {
+  if (!auth()) return;
+  JsonDocument d;
+  Trace::listJson(d.to<JsonArray>());
+  sendJson(d);
+}
+
+static void hTraceFile() {
+  if (!auth()) return;
+  File f;
+  String day = server.arg("d");
+  if (!Trace::open(day, f)) return fail("파일 없음", 404);
+  server.sendHeader("Content-Disposition", "attachment; filename=doorkey-" + day + ".jsonl");
+  server.streamFile(f, "application/x-ndjson");
+  f.close();
+}
+
 static void hWifi() {
   if (!auth()) return;
   JsonDocument d;
@@ -564,6 +608,15 @@ void begin() {
   });
   server.on("/api/hb", HTTP_POST, hHb);
   server.on("/api/cmd", HTTP_POST, hCmd);
+  server.on("/api/trace", HTTP_POST, hTrace);
+  server.on("/api/trace/files", HTTP_GET, hTraceFiles);
+  server.on("/api/trace/file", HTTP_GET, hTraceFile);
+  server.on("/api/trace/upload", HTTP_POST, [] {
+    if (!auth()) return;
+    if (Store::traceUrl().isEmpty()) return fail("업로드 URL이 없습니다");
+    Net::requestTraceUpload();
+    ok("업로드 요청 — 상태를 보세요");
+  });
   server.on("/api/wifi", HTTP_POST, hWifi);
   server.on("/api/admin", HTTP_POST, hAdmin);
   server.on("/api/import", HTTP_POST, hImport);

@@ -52,6 +52,11 @@ struct Rt {
   uint32_t streakFirstMs = 0;
   bool staleNotified = false;  // 이번 미감지 동안 '조회 안 됨' 알림을 보냈는가
   char lastEvent[128] = {0};
+  // 귀가 기록용: 외출·미감지가 된 뒤 처음 잡힌 신호
+  uint32_t arrFirstMs = 0;
+  int8_t arrFirstRssi = -127;
+  uint32_t arrAboveMs = 0;     // 귀가 기준 신호를 처음 넘은 시각
+  uint16_t arrDetN = 0;        // 그 뒤 판정까지 받은 광고 수
 };
 
 void begin();
