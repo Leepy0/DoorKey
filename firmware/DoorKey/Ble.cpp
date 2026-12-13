@@ -108,6 +108,9 @@ class ScanCB : public NimBLEScanCallbacks {
   }
 };
 static ScanCB scanCb;
+// 광고 무응답으로 재부팅했는지 (소프트 재부팅에도 남는 RTC 메모리). 연달아 재부팅하지 않게 한 번만
+static RTC_NOINIT_ATTR uint32_t bleRebootMagic;
+static const uint32_t BLE_REBOOT_MAGIC = 0xB1E5CA77;
 static uint32_t lastScanStartMs = 0;
 
 static void startScan() {
@@ -374,17 +377,20 @@ void loop() {
   static uint32_t lastAdv = 0, advChangedMs = 0, kicks = 0;
   uint32_t now = millis(), adv = stAdv;
   if (adv != lastAdv || enrolling) {
+    if (adv != lastAdv && now > 600000) bleRebootMagic = 0;  // 10분 넘게 정상이면 다음엔 다시 재부팅 허용
     lastAdv = adv;
     advChangedMs = now;
     kicks = 0;
   } else if (now - advChangedMs > 60000 * (kicks + 1)) {
-    if (kicks < 4) {
+    bool rebootedBefore = bleRebootMagic == BLE_REBOOT_MAGIC;
+    if (kicks < 4 || rebootedBefore) {
       kicks++;
       Log::printf("BLE 광고가 %lu초째 안 들어옴 — 스캔 재시작 (%lu회)", (unsigned long)((now - advChangedMs) / 1000), (unsigned long)kicks);
       NimBLEDevice::getScan()->stop();
       startScan();
     } else {
       Log::printf("BLE 광고가 5분째 안 들어옴 — 재부팅");
+      bleRebootMagic = BLE_REBOOT_MAGIC;
       delay(500);
       ESP.restart();
     }

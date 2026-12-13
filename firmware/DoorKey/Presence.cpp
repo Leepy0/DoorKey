@@ -661,7 +661,7 @@ void tick() {
       Net::Pres p = Net::pres(slot);
       uint32_t ep = epochNowP();
       uint32_t ref = r.lastSeenMs ? r.lastSeenMs : r.stSinceMs;
-      if (p.val == 1 && p.since && ep && ep - p.since > BEACON_STALE_SEC && p.okMs && now - p.okMs < 600000UL &&
+      if (p.val == 1 && p.since && ep > p.since && ep - p.since > BEACON_STALE_SEC && p.okMs && now - p.okMs < 600000UL &&
           now - ref > BEACON_STALE_SEC * 1000UL) {
         beaconWarned[slot] = true;
         Log::printf("[%s] SmartThings는 '집'인데 BLE가 1시간 넘게 안 보임 — 비컨 앱 확인 필요", devName(slot));
