@@ -24,7 +24,7 @@
         android:allowBackup="false"
         android:icon="@android:drawable/stat_sys_data_bluetooth"
         android:label="DoorKey 비컨"
-        android:theme="@android:style/Theme.DeviceDefault.DayNight">
+        android:theme="@style/Theme.DoorKey">
 
         <activity
             android:name=".MainActivity"
