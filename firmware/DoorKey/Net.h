@@ -40,6 +40,10 @@ struct Status {
   uint32_t ntfyAtMs;       // 마지막 확인 시각 (0 = 없음)
   int ntfyCode;            // 마지막 HTTP 코드
   char ntfyLast[64];       // 마지막으로 처리한 명령과 결과
+  // SmartThings TLS 인증서 확인
+  bool tlsPinned;          // 확인 성공 이력 있음 → 확인 강제
+  bool tlsInsecure;        // 확인 실패로 이번 부팅은 확인 없이 연결 중 (확인 성공 이력이 없을 때만)
+  bool tlsFailed;          // 확인 강제 중인데 확인 실패 (가로채기 의심 또는 SmartThings 인증서 변경)
 };
 
 // SmartThings 폰 위치(presenceSensor) 조회 결과

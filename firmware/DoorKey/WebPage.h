@@ -190,6 +190,8 @@ dialog .row button{flex:1}
   <div class="card"><h2>정보</h2><div id="sysInfo" class="kv"></div></div>
   <div class="card"><h2>알림 (ntfy 등)</h2>
    <label>POST URL</label><input id="ntfy" class="mono" placeholder="https://ntfy.sh/내-비밀-토픽">
+   <label class="mt">접근 토큰 (선택)</label><input id="ntfyTok" class="mono" placeholder="tk_… (ntfy 계정에서 토픽을 잠갔을 때)" autocomplete="off">
+   <div class="help">토큰이 없으면 토픽 이름을 아는 사람은 누구나 알림을 읽고(귀가 시각) 명령을 보낼 수 있습니다. 긴 무작위 토픽 이름을 쓰거나, ntfy 계정에서 토픽을 예약하고 토큰을 넣으세요. 알림·명령 토픽 둘 다에 씁니다.</div>
    <div class="help">꼭 알아야 할 것만 보냅니다: 문 열기 실패, SmartThings 인증 만료, 위치 조회 불가로 문을 못 여는 상태, 업데이트 되돌림, 네트워크 연결 시 웹 UI 주소. ntfy 앱에서 같은 토픽을 구독하세요. 비우면 보내지 않습니다.</div>
    <div class="row mt"><button class="b" onclick="saveNtfy(this)">저장</button><button class="b" onclick="post('/api/ntfy/test',{},this)">테스트</button></div></div>
   <div class="card"><h2>Heartbeat (살아 있음 확인)</h2>
@@ -256,7 +258,7 @@ function ago(s){if(s<0||s==null)return"—";if(s<60)return s+"초 전";if(s<3600
 function dur(s){if(s<60)return s+"초";if(s<3600)return Math.floor(s/60)+"분";return Math.floor(s/3600)+"시간 "+Math.floor(s%3600/60)+"분"}
 // 요청마다 시간 제한 (ESP가 꺼져 있을 때 요청이 쌓이지 않게)
 async function api(url,body,ms=4000){const ac=new AbortController(),tm=setTimeout(()=>ac.abort(),ms);
- const o=body===undefined?{signal:ac.signal}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body),signal:ac.signal};
+ const o=body===undefined?{signal:ac.signal}:{method:"POST",headers:{"Content-Type":"application/json","X-DoorKey":"1"},body:JSON.stringify(body),signal:ac.signal};
  try{const r=await fetch(url,o);let j={};try{j=await r.json()}catch(e){}if(!r.ok||j.ok===false){throw new Error(j.err||("HTTP "+r.status))}return j}finally{clearTimeout(tm)}}
 function errText(e){if(e.name==="AbortError")return"응답 없음 — DoorKey 전원과 Wi-Fi를 확인하세요";if(e instanceof TypeError)return"DoorKey에 연결할 수 없음 — 같은 Wi-Fi인지 확인하세요";return"실패: "+e.message}
 // 누르는 즉시 버튼을 잠그고 진행 표시. hold(ms)만큼 완료 후에도 잠가 연타 방지
@@ -312,21 +314,24 @@ function spark(cv,v){const dpr=window.devicePixelRatio||1,w=cv.clientWidth,h=cv.
 function renderDev(){const e=S.enroll,busy=e.st=="waiting"||e.st=="connected";if(!$("enBtn").classList.contains("busy"))$("enBtn").disabled=busy;
  $("enBox").classList.toggle("hide",e.st=="idle");$("enMsg").className="banner"+(e.st=="failed"?" bad":"");
  $("enMsg").textContent=(busy?`[${e.name}] 남은 ${e.left}초 — `:`[${e.name}] `)+e.msg;
- const L=$("devList");const key=S.devices.map(d=>d.slot+d.name+d.enabled).join("|");
+ const L=$("devList");const key=S.devices.map(d=>d.slot+d.name+d.enabled+(d.bkey||"")).join("|");
  // 삭제는 저장과 다른 줄·반대편에 둬서 잘못 누르지 않게
  if(L.dataset.k!==key){L.dataset.k=key;L.innerHTML=S.devices.length?S.devices.map(d=>`<div class="dev">
   <div class="row"><input value="${esc(d.name)}" maxlength="12" style="flex:1;min-width:120px" id="nm${d.slot}">
   <label class="ck"><input type="checkbox" id="en${d.slot}" ${d.enabled?"checked":""}> 사용</label>
   <button class="b" onclick="updDev(${d.slot},this)">저장</button></div>
   <div class="row"><span class="mono mute">${d.idAddr?"폰 주소 "+esc(d.idAddr)+" · ":""}IRK ${esc(d.irk)}</span><span class="sp"></span>
-  <button class="b d" onclick="delDev(${d.slot},this)">삭제…</button></div></div>`).join(""):'<div class="mute">없음</div>'}
- const a=S.ble.app;$("appDiag").innerHTML=a.ago<0?"감지된 비컨 없음":`${ago(a.ago)} · ${a.rssi} dBm · `+(a.slot>=0?`<b class="c-ok">해석됨 (${esc(a.name)})</b>`:'<b class="c-warn">등록되지 않은 폰 — 먼저 등록하세요</b>')}
+  <button class="b d" onclick="delDev(${d.slot},this)">삭제…</button></div>
+  <div class="row"><span class="small">${d.bkey?`비컨 키 <span class="mono" style="user-select:all">${esc(d.bkey)}</span> — 갤럭시 앱에 넣어야 귀가 때 열림`:'<span class="mute">비컨 키 없음 (갤럭시 앱을 쓰면 만들어 넣으세요: 녹음한 신호로 못 열게 함)</span>'}</span><span class="sp"></span>
+  ${d.bkey?`<button class="b" onclick="copyKey('${d.bkey}')">복사</button><button class="b" onclick="bkey(${d.slot},false,this)">키 해제…</button>`:`<button class="b" onclick="bkey(${d.slot},true,this)">비컨 키 만들기</button>`}</div></div>`).join(""):'<div class="mute">없음</div>'}
+ const a=S.ble.app;$("appDiag").innerHTML=a.ago<0?"감지된 비컨 없음":`${ago(a.ago)} · ${a.rssi} dBm · `+(a.slot>=0?`<b class="c-ok">해석됨 (${esc(a.name)})</b>`+({1:' · <b class="c-ok">시간 코드 맞음</b>',"-1":' · <b class="c-bad">시간 코드 틀림 — 앱의 키·폰 시계 확인</b>',"-2":' · <span class="c-warn">ESP 시각 미동기</span>'}[a.tag]||(S.devices.some(d=>d.slot==a.slot&&d.bkey)?' · <b class="c-bad">시간 코드 없음 — 앱 업데이트·키 입력 필요</b>':'')):'<b class="c-warn">등록되지 않은 폰 — 먼저 등록하세요</b>')}
 
 function renderSt(){const s=S.st;$("stState").innerHTML=[
  ["인증",s.broken?"만료됨 — 아래 2번에서 다시 인증":(s.hasToken?"완료":"아직 안 함")],
  ["액세스 토큰 만료",s.expIn<0?"—":dur(s.expIn)+" 후"],["마지막 갱신",s.refAgo<0?"이번 부팅엔 없음":ago(s.refAgo)+" (HTTP "+s.refCode+")"],
  ["연결 유지",(s.warm?"연결됨":"끊김")+` · 연결 ${s.warmN}회 · 평균 유지 ${s.warmLife}초 · TLS ${s.tls}ms`],
  ["연결 확인",s.check.code?`HTTP ${s.check.code} · ${ago(s.check.ago)}`:"아직 안 함"],["",`<span class="mono">${esc(s.check.body)}</span>`],
+ ["인증서 확인",s.tlsFailed?'<b class="c-bad">실패 — 연결 거부 중 (가로채기 의심 또는 인증서 변경)</b>':s.tlsPin?'<span class="c-ok">확인됨</span>':s.tlsInsecure?'<span class="c-warn">내장 목록으로 확인 못 함 — 확인 없이 연결 중</span>':"아직 연결 안 함"],
  ["오류",esc(s.err)||"—"]].map(([k,v])=>`<div>${k}</div><div>${v}</div>`).join("");renderPres()}
 
 // SmartThings 폰 위치
@@ -381,6 +386,7 @@ const PF=[["귀가 — 외출 중인 폰이 현관에 왔는가"],
  ["cooldownSec","다시 열기 간격 (초)","문을 연 뒤 이 시간 안에는 다시 열지 않습니다. 둘이 같이 올 때 한 번만 열립니다."],
  ["activeFrom","허용 시작 (시)","0~23"],["activeTo","허용 종료 (시)","1~24. 0~24면 항상 허용"],
  ["requireNewAddr","재생 공격 방지","외출 전에 보던 블루투스 주소가 다시 나타나면 열지 않습니다. 폰 주소는 약 15분마다 바뀌므로 그보다 짧은 외출은 안 열릴 수 있습니다.","b"],
+ ["requireStHome","아이폰: SmartThings '집' 확인 후 열기","비컨 키가 없는 폰(아이폰)은 녹음한 신호를 재생하면 열릴 수 있습니다. 켜면 귀가 신호 뒤 SmartThings 위치가 '집'으로 바뀌어야 엽니다(최대 5분 대기). 더 안전하지만 늦게 열릴 수 있습니다. 위치 기기 ID가 있는 폰에만 적용.","b"],
  ["기타"],
  ["keepWarm","연결 미리 유지","외출 중인 사람이 있으면 SmartThings 연결을 열어 둬 문이 더 빨리 열립니다.","b"],
  ["labelAsk","귀가 평가 알림","귀가할 때마다 '일찍 / 정상 / 늦음'(열지 않았으면 '열렸어야 함 / 맞음') 버튼이 달린 알림을 보냅니다. 누른 값은 귀가 기록에 남아 설정을 맞추는 데 씁니다. 버튼은 알림 URL과 명령 토픽이 둘 다 있어야 동작합니다.","b"]];
@@ -388,7 +394,7 @@ function renderParams(){$("pForm").innerHTML=PF.map(([k,t,h,ty])=>t===undefined?
  :`<div><label>${t}</label><input id="p_${k}" type="number" inputmode="numeric" value="${CFG.params[k]}"><div class="help">${h}</div></div>`).join("");
  $("p_presFallback").checked=!!CFG.params.presFallback}
 async function loadCfg(){try{CFG=await api("/api/config");renderParams();const s=CFG.st;$("sCid").value=s.clientId;$("sCsec").value="";$("sCsec").placeholder=s.hasSecret?"(저장됨 — 바꿀 때만 입력)":"";$("sRedir").value=s.redirect;
- $("sDev").value=s.deviceId;$("sComp").value=s.component;$("sCap").value=s.capability;$("sCmd").value=s.command;$("sArgs").value=s.args;$("ntfy").value=CFG.ntfy;$("hb").value=CFG.hb||"";$("cmd").value=CFG.cmd||"";$("trace").value=CFG.trace||"";$("wSsid").value=CFG.wifiSsid;authLink()}catch(e){toast("설정 읽기 실패 — "+errText(e))}}
+ $("sDev").value=s.deviceId;$("sComp").value=s.component;$("sCap").value=s.capability;$("sCmd").value=s.command;$("sArgs").value=s.args;$("ntfy").value=CFG.ntfy;$("ntfyTok").value="";$("ntfyTok").placeholder=CFG.hasNtfyToken?"(저장됨 — 바꿀 때만 입력, 지우려면 '-' 입력)":"tk_… (ntfy 계정에서 토픽을 잠갔을 때)";$("hb").value=CFG.hb||"";$("cmd").value=CFG.cmd||"";$("trace").value=CFG.trace||"";$("wSsid").value=CFG.wifiSsid;authLink()}catch(e){toast("설정 읽기 실패 — "+errText(e))}}
 function authLink(){const cid=$("sCid").value.trim(),r=$("sRedir").value.trim();$("authLink").href=`https://api.smartthings.com/oauth/authorize?client_id=${encodeURIComponent(cid)}&response_type=code&redirect_uri=${encodeURIComponent(r)}&scope=${encodeURIComponent("r:devices:* x:devices:*")}`}
 ["sCid","sRedir"].forEach(i=>$(i).addEventListener("input",authLink));
 function saveParams(btn){const o={};PF.forEach(([k,t,,ty])=>{if(t===undefined)return;const e=$("p_"+k);o[k]=ty=="b"?e.checked:parseInt(e.value,10)});post("/api/params",o,btn)}
@@ -396,11 +402,14 @@ function saveSt(btn){post("/api/st",{clientId:$("sCid").value.trim(),clientSecre
 function sendCode(btn){const c=$("sCode").value.trim();if(!c)return toast("인증 후 이동한 페이지 주소를 붙여넣으세요");post("/api/st/code",{code:c},btn).then(j=>{if(j)$("sCode").value=""})}
 async function testUnlock(btn){if(await ask({title:"현관문 열기",msg:"지금 현관문이 실제로 열립니다. 도어락의 자동 잠금이 켜져 있는지 확인하세요.",ok:"현관문 열기"}))post("/api/st/test",{},btn,5000)}
 function enroll(btn){post("/api/enroll",{name:$("enName").value.trim()},btn)}
+async function bkey(s,on,btn){if(!on&&!await ask({title:"비컨 키 해제",msg:"이 폰은 시간 코드 없이도 귀가로 판단합니다 (녹음한 신호 재생에 취약해짐).",ok:"해제"}))return;
+ const j=await post("/api/device/bkey",{slot:s,on},btn);if(j&&j.key){copyKey(j.key);toast("키를 만들었습니다 — 갤럭시 앱의 '비컨 키'에 붙여넣으세요 (복사됨)")}}
+function copyKey(k){try{navigator.clipboard.writeText(k).then(()=>toast("복사됨"),()=>{})}catch(e){}}
 function updDev(s,btn){post("/api/device/update",{slot:s,name:$("nm"+s).value.trim(),enabled:$("en"+s).checked},btn)}
 async function delDev(s,btn){const d=S.devices.find(x=>x.slot==s),n=d?d.name:"기기";
  if(await ask({title:n+" 삭제",msg:"이 폰의 신원 키(IRK)가 지워져 귀가를 감지하지 못하게 됩니다. 다시 쓰려면 블루투스 페어링부터 다시 등록해야 합니다.",ok:n+" 삭제"}))post("/api/device/delete",{slot:s},btn)}
 function addManual(btn){post("/api/device/add",{name:$("mName").value.trim(),irk:$("mIrk").value.trim()},btn)}
-function saveNtfy(btn){post("/api/ntfy",{url:$("ntfy").value.trim()},btn)}
+function saveNtfy(btn){const t=$("ntfyTok").value.trim();post("/api/ntfy",{url:$("ntfy").value.trim(),token:t||"*"},btn)}
 function saveHb(btn){post("/api/hb",{url:$("hb").value.trim()},btn)}
 function saveCmd(btn){post("/api/cmd",{url:$("cmd").value.trim()},btn)}
 function saveTrace(btn){post("/api/trace",{url:$("trace").value.trim()},btn)}
@@ -412,7 +421,7 @@ async function doImport(btn){const f=$("impFile").files[0];if(!f)return toast("�
 function doOta(btn){const f=$("fwFile").files[0];if(!f)return toast("_ota.bin 파일을 먼저 고르세요");btn.disabled=true;btn.classList.add("busy");const fd=new FormData();fd.append("fw",f);const x=new XMLHttpRequest();
  const done=m=>{$("otaMsg").textContent=m;btn.disabled=false;btn.classList.remove("busy")};
  x.upload.onprogress=e=>{$("otaMsg").textContent="업로드 "+Math.round(e.loaded/e.total*100)+"%"};
- x.onload=()=>done(x.status==200&&x.responseText.includes("true")?"완료 — 재부팅합니다":"실패: "+x.responseText);x.onerror=()=>done("업로드 실패 — 연결이 끊겼습니다");x.open("POST","/update");x.send(fd)}
+ x.onload=()=>done(x.status==200&&x.responseText.includes("true")?"완료 — 재부팅합니다":"실패: "+x.responseText);x.onerror=()=>done("업로드 실패 — 연결이 끊겼습니다");x.open("POST","/update");x.setRequestHeader("X-DoorKey","1");x.send(fd)}
 async function doUpd(btn){const u=S.upd;if(await ask({title:`v${u.latest} 설치`,msg:`다운로드와 설치에 1분 정도 걸리고 끝나면 재부팅합니다. 그동안 귀가 감지와 문 열기가 멈춥니다. 새 버전이 정상 동작하지 않으면 자동으로 이전 버전(v${S.fw})으로 돌아갑니다.`+(u.notes?` 변경 내용: ${u.notes}`:""),ok:`v${u.latest} 설치`,danger:false}))post("/api/upd/install",{},btn)}
 async function doReboot(btn){if(await ask({title:"재부팅",msg:"약 20초 동안 귀가 감지와 웹 화면이 멈춥니다.",ok:"재부팅",danger:false}))post("/api/reboot",{},btn)}
 async function doFactory(btn){if(await ask({title:"설정 초기화",msg:"등록된 폰, SmartThings 인증·앱 정보, 판정 설정, 알림 URL, 관리자 비밀번호, Wi-Fi가 모두 지워지고 재부팅합니다. 되돌릴 수 없습니다.",ok:"모두 지우고 초기화",type:"초기화"}))post("/api/factory",{},btn)}

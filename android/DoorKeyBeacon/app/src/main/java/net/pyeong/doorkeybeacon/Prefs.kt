@@ -34,6 +34,20 @@ object Prefs {
     fun tx(c: Context) = sp(c).getInt("tx", 1)
     fun setTx(c: Context, v: Int) = sp(c).edit().putInt("tx", v).apply()
 
+    /** ESP 웹 UI › 기기 › 비컨 키 (32자리 16진수). 비우면 시간 코드를 붙이지 않는다 */
+    fun beaconKey(c: Context): ByteArray? {
+        val h = sp(c).getString("bkey", "") ?: ""
+        return parseKey(h)
+    }
+    fun beaconKeyHex(c: Context) = sp(c).getString("bkey", "") ?: ""
+    fun setBeaconKeyHex(c: Context, v: String) = sp(c).edit().putString("bkey", v).apply()
+
+    fun parseKey(s: String): ByteArray? {
+        val h = s.filter { !it.isWhitespace() && it != ':' && it != '-' }.lowercase()
+        if (h.length != 32 || h.any { it !in "0123456789abcdef" }) return null
+        return ByteArray(16) { i -> h.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
+    }
+
     fun interval(c: Context) = when (mode(c)) {
         0 -> AdvertisingSetParameters.INTERVAL_HIGH    // 약 1초
         2 -> AdvertisingSetParameters.INTERVAL_LOW     // 약 100ms

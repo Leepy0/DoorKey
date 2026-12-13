@@ -5,7 +5,9 @@
 #include <ArduinoJson.h>
 #include <base64.h>
 #include <time.h>
+#include "mbedtls/x509.h"
 #include "Log.h"
+#include "StRoots.h"
 #include "Ota.h"
 #include "Store.h"
 #include "Trace.h"
@@ -83,6 +85,58 @@ static void setError(const String& e) {
 
 // ---------------------------------------------------------------- HTTP
 
+// ---------------------------------------------------------------- SmartThings TLS 인증서 확인
+
+static void sendNotify(const char* msg, const char* click);
+//
+// 토큰·client secret이 오가므로 인증서를 확인한다 (가로채면 언제든 문을 열 수 있게 됨).
+// 실제 인증서 체인을 미리 확인할 수 없어, 확인에 한 번 성공하기 전까지는 실패하면 확인 없이 연결한다 (기존 동작).
+// 한 번 성공하면 저장해 두고 그 뒤로는 확인을 강제한다.
+
+static void tlsVerified() {
+  bool first;
+  {
+    SLock l;
+    first = !S.tlsPinned;
+    S.tlsPinned = true;
+    S.tlsFailed = false;
+  }
+  if (first) {
+    Store::setStTlsPinned(true);
+    Log::printf("SmartThings 인증서 확인 성공 — 앞으로 확인을 강제합니다");
+  }
+}
+
+// 연결 실패 뒤 호출. 인증서 확인 실패였고 확인 없이 다시 시도해도 되면 true
+static bool tlsFailRetryInsecure() {
+  char eb[8];
+  if (api->lastError(eb, sizeof(eb)) != MBEDTLS_ERR_X509_CERT_VERIFY_FAILED) return false;
+  bool pinned, notify = false;
+  {
+    SLock l;
+    pinned = S.tlsPinned;
+    if (pinned && !S.tlsFailed) notify = true;
+    if (pinned) S.tlsFailed = true;
+    else S.tlsInsecure = true;
+  }
+  if (pinned) {
+    if (notify) {
+      Log::printf("SmartThings 인증서 확인 실패 — 연결 거부 (가로채기 의심 또는 인증서 변경)");
+      sendNotify("SmartThings 인증서 확인 실패 — 문 열기를 막았습니다. 네트워크 가로채기이거나 SmartThings 인증서가 바뀐 것입니다. 웹 UI 상태를 확인하세요.", nullptr);
+    }
+    return false;
+  }
+  Log::printf("SmartThings 인증서를 내장 목록으로 확인 못 함 — 이번 부팅은 확인 없이 연결");
+  api->stop();
+  api->setInsecure();
+  return true;
+}
+
+static bool tlsInsecureNow() {
+  SLock l;
+  return S.tlsInsecure;
+}
+
 // SmartThings API 호출. 유지 중인 TLS 연결이 있으면 그대로 쓴다.
 static int apiRequest(const char* method, const String& path, const String& body, const char* ctype,
                       const String& auth, String& resp, bool retry = true) {
@@ -102,6 +156,8 @@ static int apiRequest(const char* method, const String& path, const String& body
     resp = HTTPClient::errorToString(code);
   }
   http.end();
+  if (code > 0 && !tlsInsecureNow()) tlsVerified();
+  if (code <= 0 && tlsFailRetryInsecure()) return apiRequest(method, path, body, ctype, auth, resp, false);
   if (code <= 0 && retry && millis() - t0 < 3000) {
     // 서버가 유휴 연결을 닫은 경우(바로 실패) → 새로 연결해서 한 번 더.
     // 연결·응답 타임아웃으로 오래 걸린 실패는 다시 해도 같은 만큼 늦어지므로 하지 않는다
@@ -490,6 +546,12 @@ static void doPresence(const Job& j) {
 
 // ---------------------------------------------------------------- 알림 (ntfy 등 HTTP POST)
 
+// ntfy 접근 토큰 (설정했을 때만). 토큰이 있으면 토픽 이름을 알아도 읽기·쓰기를 못 한다
+static void ntfyAuth(HTTPClient& http) {
+  String t = Store::ntfyToken();
+  if (t.length()) http.addHeader("Authorization", "Bearer " + t);
+}
+
 static void sendNotify(const char* msg, const char* click) {
   String url = Store::ntfyUrl();
   if (url.isEmpty()) return;
@@ -511,6 +573,7 @@ static void sendNotify(const char* msg, const char* click) {
     return;
   }
   http.addHeader("Title", "DoorKey");
+  ntfyAuth(http);
   if (click && *click) http.addHeader("Click", click);  // ntfy: 알림을 누르면 이 주소를 연다
   http.addHeader("Content-Type", "text/plain; charset=utf-8");
   int code = http.POST((uint8_t*)msg, strlen(msg));
@@ -549,6 +612,8 @@ static void sendNotifyLabel(const char* msg, const char* ep, bool opened) {
     a["method"] = "POST";
     a["body"] = String("label ") + ep + " " + (opened ? KE[i] : NE[i]);
     a["clear"] = true;
+    String tok = Store::ntfyToken();
+    if (tok.length()) a["headers"]["Authorization"] = "Bearer " + tok;  // 버튼이 명령 토픽에 쓸 때도 토큰 필요
   }
   String body;
   serializeJson(d, body);
@@ -567,6 +632,7 @@ static void sendNotifyLabel(const char* msg, const char* ep, bool opened) {
     began = http.begin(plain, server);
   }
   if (!began) return;
+  ntfyAuth(http);
   http.addHeader("Content-Type", "application/json");
   int code = http.POST(body);
   http.end();
@@ -673,6 +739,12 @@ static void runCmd(const String& msg) {
     sendNotify(m);
     setCmdLast("check");
   } else if (c == "reboot") {
+    // 토픽 이름만 알면 누구나 보낼 수 있으므로, 반복 재부팅으로 판정 상태를 계속 초기화하지 못하게 막는다
+    if (millis() < 10 * 60 * 1000UL) {
+      sendNotify("DoorKey 재부팅 거부 — 켜진 지 10분이 안 됨");
+      setCmdLast("reboot → 거부 (가동 10분 미만)");
+      return;
+    }
     sendNotify("DoorKey 재부팅");
     setCmdLast("reboot");
     delay(500);
@@ -711,6 +783,7 @@ static void pollCmd() {
   } else {
     began = http.begin(plain, url);
   }
+  if (began) ntfyAuth(http);
   int code = began ? http.GET() : -100;
   String body = code == 200 ? http.getString() : String();
   http.end();
@@ -806,7 +879,10 @@ static void warmLoop() {
 
   uint32_t t0 = millis();
   api->stop();
-  if (api->connect(API_HOST, 443)) {
+  bool conn = api->connect(API_HOST, 443);
+  if (!conn && tlsFailRetryInsecure()) conn = api->connect(API_HOST, 443);
+  if (conn) {
+    if (!tlsInsecureNow()) tlsVerified();
     warmSinceMs = millis();
     warmWas = true;
     warmFailLogged = false;
@@ -855,7 +931,11 @@ static void handle(const Job& j) {
 
 static void task(void*) {
   api = new NetworkClientSecure();
-  api->setInsecure();  // 인증서 검증 생략 (암호화는 유지)
+  api->setCACert(ST_ROOT_CAS);  // 확인 실패 처리는 tlsFailRetryInsecure()
+  {
+    SLock l;
+    S.tlsPinned = Store::stTlsPinned();
+  }
   api->setHandshakeTimeout(10);
   {
     StTokens t = Store::getTokens();

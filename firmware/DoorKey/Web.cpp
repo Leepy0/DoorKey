@@ -2,6 +2,7 @@
 #include <WebServer.h>
 #include <WiFi.h>
 #include <Update.h>
+#include <esp_random.h>
 #include <ArduinoJson.h>
 #include "config.h"
 #include "Ble.h"
@@ -27,7 +28,17 @@ static bool uploadAuthOk = false;
 // BLE 광고 수신 속도 계산
 static uint32_t rateLastMs = 0, rateLastCnt = 0, rate = 0;
 
+// 다른 사이트가 브라우저에 남은 로그인 정보로 몰래 POST하는 것(CSRF) 막기.
+// 웹 UI는 모든 POST에 이 헤더를 붙인다. 다른 사이트는 이 헤더를 붙이려면 사전 확인(CORS)을 거쳐야 하는데
+// ESP가 응답하지 않으므로 보낼 수 없다.
+static const char CSRF_HEADER[] = "X-DoorKey";
+static bool csrfOk() { return server.method() == HTTP_GET || server.hasHeader(CSRF_HEADER); }
+
 static bool auth() {
+  if (!csrfOk()) {
+    server.send(403, "application/json", "{\"ok\":false,\"err\":\"웹 UI를 새로고침하세요 (요청 헤더 없음)\"}");
+    return false;
+  }
   if (server.authenticate(ADMIN_USER, adminPass.c_str())) return true;
   server.requestAuthentication(BASIC_AUTH, "DoorKey");
   return false;
@@ -113,6 +124,7 @@ static void hStatus() {
   app["rssi"] = bs.appBeaconRssi;
   app["slot"] = bs.appBeaconSlot;
   app["name"] = bs.appBeaconSlot >= 0 ? Store::devices()[bs.appBeaconSlot].name : "";
+  app["tag"] = bs.appBeaconTag;  // 0 코드 없음(또는 키 미설정), 1 맞음, -1 틀림, -2 ESP 시각 미동기
 
   Ble::EnrollInfo ei = Ble::enrollInfo();
   JsonObject en = d["enroll"].to<JsonObject>();
@@ -148,6 +160,13 @@ static void hStatus() {
     o["event"] = r.lastEvent;
     o["presId"] = D[i].presId;
     o["chk"] = Presence::chkName(Presence::check(i));  // 미감지 상태의 외출 확인 진행
+    if (D[i].hasBkey) {
+      char bk[33];
+      Irk::toHex(D[i].bkey, bk);
+      o["bkey"] = bk;
+    }
+    o["tagRej"] = r.tagRej;
+    o["stWait"] = r.stWait;
     if (D[i].presId[0]) {
       Net::Pres p = Net::pres(i);
       JsonObject pr = o["pres"].to<JsonObject>();
@@ -177,6 +196,9 @@ static void hStatus() {
   st["warmLife"] = ns.warmAvgLifeSec;
   st["tls"] = ns.lastTlsMs;
   st["err"] = ns.lastError;
+  st["tlsPin"] = ns.tlsPinned;
+  st["tlsInsecure"] = ns.tlsInsecure;
+  st["tlsFailed"] = ns.tlsFailed;
   JsonObject cmd = st["cmd"].to<JsonObject>();
   cmd["code"] = ns.cmdCode;
   cmd["http"] = ns.cmdHttpMs;
@@ -261,6 +283,7 @@ static void hConfig() {
   st["command"] = c.command;
   st["args"] = c.args;
   d["ntfy"] = Store::ntfyUrl();
+  d["hasNtfyToken"] = !Store::ntfyToken().isEmpty();
   d["hb"] = Store::hbUrl();
   d["cmd"] = Store::cmdUrl();
   d["trace"] = Store::traceUrl();
@@ -390,6 +413,33 @@ static bool validUuid(const String& s) {
 }
 
 // 폰 위치 기기 ID 저장: {"items":[{"slot":0,"id":"..."}]}  (빈 id = 위치 확인 끔)
+// 비컨 키 만들기/지우기 (갤럭시 앱용). {"slot":0,"on":true}
+static void hBkey() {
+  if (!auth()) return;
+  JsonDocument d;
+  if (!body(d)) return;
+  int slot = d["slot"] | -1;
+  bool on = d["on"] | false;
+  if (slot < 0 || slot >= MAX_DEVICES || !Store::devices()[slot].used) return fail("기기 없음");
+  if (on) {
+    uint8_t k[16];
+    esp_fill_random(k, sizeof(k));
+    Store::setBeaconKey(slot, k);
+  } else {
+    Store::setBeaconKey(slot, nullptr);
+  }
+  Ble::rebuildIrkTable();
+  Log::printf("[%s] 비컨 키 %s", Store::devices()[slot].name, on ? "새로 만듦 — 앱에 넣어야 귀가 시 열림" : "해제");
+  JsonDocument r;
+  r["ok"] = true;
+  if (on) {
+    char hex[33];
+    Irk::toHex(Store::devices()[slot].bkey, hex);
+    r["key"] = hex;
+  }
+  sendJson(r);
+}
+
 static void hPres() {
   if (!auth()) return;
   JsonDocument d;
@@ -428,6 +478,12 @@ static void hNtfy() {
   String u = d["url"] | "";
   if (u.length() && !u.startsWith("http://") && !u.startsWith("https://")) return fail("http(s):// 로 시작해야 합니다");
   Store::setNtfyUrl(u);
+  if (d["token"].is<const char*>()) {
+    String t = d["token"].as<const char*>();
+    t.trim();
+    if (t == "-") Store::setNtfyToken("");  // "-" = 지움
+    else if (t != "*") Store::setNtfyToken(t);  // "*" = 그대로 둠
+  }
   ok("저장됨");
 }
 
@@ -538,7 +594,7 @@ static void hUpdateDone() {
 static void hUpdateUpload() {
   HTTPUpload& up = server.upload();
   if (up.status == UPLOAD_FILE_START) {
-    uploadAuthOk = server.authenticate(ADMIN_USER, adminPass.c_str());
+    uploadAuthOk = server.hasHeader(CSRF_HEADER) && server.authenticate(ADMIN_USER, adminPass.c_str());
     if (!uploadAuthOk) return;
     Log::printf("펌웨어 업로드 시작: %s", up.filename.c_str());
     if (!Update.begin(UPDATE_SIZE_UNKNOWN)) Log::printf("업데이트 시작 실패: %s", Update.errorString());
@@ -555,6 +611,8 @@ static void hUpdateUpload() {
 
 void begin() {
   adminPass = Store::adminPass();
+  const char* hdrs[] = {CSRF_HEADER};
+  server.collectHeaders(hdrs, 1);
 
   server.on("/", HTTP_GET, [] {
     if (!auth()) return;
@@ -595,6 +653,7 @@ void begin() {
   server.on("/api/device/delete", HTTP_POST, hDeviceDelete);
   server.on("/api/device/state", HTTP_POST, hDeviceState);
   server.on("/api/pres", HTTP_POST, hPres);
+  server.on("/api/device/bkey", HTTP_POST, hBkey);
   server.on("/api/pres/check", HTTP_POST, [] {
     if (!auth()) return;
     Presence::presPollNow();

@@ -15,7 +15,9 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
+import android.text.InputType
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
@@ -33,6 +35,7 @@ class MainActivity : Activity() {
     private lateinit var statusText: TextView
     private lateinit var permText: TextView
     private lateinit var sw: Switch
+    private lateinit var keyText: TextView
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -77,6 +80,32 @@ class MainActivity : Activity() {
             setOnCheckedChangeListener { _, on -> onToggle(on) }
         }
         root.addView(sw)
+
+        // ---- 비컨 키 (재생 방지)
+        root.addView(header("비컨 키"))
+        val keyIn = EditText(this).apply {
+            setText(Prefs.beaconKeyHex(this@MainActivity))
+            hint = "ESP 웹 UI › 기기 › 비컨 키 (32자리)"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or
+                InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+            typeface = Typeface.MONOSPACE
+            textSize = 14f
+        }
+        root.addView(keyIn)
+        keyText = TextView(this).apply { textSize = 13f }
+        root.addView(keyText)
+        root.addView(button("키 저장") {
+            val t = keyIn.text.toString().trim()
+            if (t.isNotEmpty() && Prefs.parseKey(t) == null) {
+                keyText.text = "✘ 32자리 16진수가 아닙니다"
+                return@button
+            }
+            Prefs.setBeaconKeyHex(this, t.filter { !it.isWhitespace() }.lowercase())
+            restartIfOn()
+            refresh()
+        })
+        root.addView(note("광고에 1분마다 바뀌는 코드를 붙여, 밖에서 녹음한 신호로 문을 여는 것을 막습니다. " +
+            "ESP에 키를 만든 뒤에는 여기 키가 맞아야 문이 열립니다. 폰 시계는 '자동 날짜 및 시간'을 켜 두세요."))
 
         // ---- 광고 간격
         root.addView(header("광고 간격"))
@@ -193,6 +222,7 @@ class MainActivity : Activity() {
         val noti = Build.VERSION.SDK_INT < 33 ||
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
         val batt = getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(packageName) == true
+        keyText.text = if (Prefs.beaconKey(this) != null) "✔ 시간 코드 붙이는 중" else "키 없음 — 코드 없이 광고"
         permText.text = "${mark(adv)} 블루투스 광고\n${mark(noti)} 알림\n${mark(batt)} 배터리 최적화 제외"
     }
 
