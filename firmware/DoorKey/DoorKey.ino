@@ -34,6 +34,24 @@ static bool urlNotified = false;     // 이번 연결에서 접속 주소 알림
 static uint32_t lastUrlNotifyMs = 0;
 static String lastUrl;
 
+// STA 재접속 감시.
+// 코어(arduino-esp32 3.1.0)의 자동 재접속은 STA_DISCONNECTED 이벤트가 올 때마다 그 자리에서 다시
+// 붙는 사슬이라, 재접속 대상이 아닌 사유(AUTH_FAIL 202, NO_AP_FOUND_W_COMPATIBLE_SECURITY 210 등 —
+// 공유기가 부팅 중일 때 흔함)가 한 번이라도 오면 사슬이 끊기고 이후 아무도 다시 시도하지 않는다.
+// 그래서 끊긴 동안은 여기서 직접 주기적으로 다시 붙는다.
+static const uint32_t KICK_FIRST_MS = 15000;  // 끊긴 뒤 첫 수동 재접속까지 (코어 자동 재접속에 먼저 기회)
+static const uint32_t KICK_MAX_MS = 60000;    // 재시도 간격 상한
+static const uint8_t KICK_CYCLE_EVERY = 5;    // N번째 재시도마다 무선을 껐다 켠다 (드라이버 상태 초기화)
+static uint32_t nextKickMs = 0;
+static uint32_t kickGapMs = KICK_FIRST_MS;
+static uint16_t kickN = 0;
+static volatile uint8_t discReason = 0;  // 마지막 끊김 사유 (이벤트 태스크에서 기록)
+static uint8_t loggedReason = 0;
+
+static void onWifiEvent(arduino_event_id_t ev, arduino_event_info_t info) {
+  if (ev == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) discReason = info.wifi_sta_disconnected.reason;
+}
+
 static void startAp(const char* why) {
   if (apOn) return;
   WiFi.mode(WIFI_AP_STA);  // STA는 계속 재접속 시도
@@ -47,6 +65,7 @@ static void wifiBegin() {
   WiFi.persistent(false);
   WiFi.setHostname(HOSTNAME);
   WiFi.setAutoReconnect(true);
+  WiFi.onEvent(onWifiEvent, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
   // 주의: BLE와 함께 쓰므로 WiFi.setSleep(false) 금지 (모뎀 슬립이 켜져 있어야 공존 가능)
   String ssid = Store::wifiSsid();
   if (ssid.isEmpty()) {
@@ -65,10 +84,37 @@ static void wifiBegin() {
   }
 }
 
+// 끊긴 상태에서 STA 접속을 다시 시작한다
+static void staKick() {
+  String ssid = Store::wifiSsid();
+  if (ssid.isEmpty()) return;
+  kickN++;
+  uint8_t r = discReason;
+  bool cycle = kickN % KICK_CYCLE_EVERY == 0 && (!apOn || WiFi.softAPgetStationNum() == 0);
+  Log::printf("Wi-Fi 재접속 시도 %u회 (사유 %u %s)%s", kickN, r,
+              r ? WiFi.STA.disconnectReasonName((wifi_err_reason_t)r) : "-", cycle ? " — 무선 재시작" : "");
+  if (cycle) {
+    // 설정 AP에 붙은 폰이 있으면 끊지 않도록 위 조건에서 건너뛴다
+    WiFi.mode(WIFI_OFF);
+    delay(200);
+    WiFi.mode(apOn ? WIFI_AP_STA : WIFI_STA);
+    if (apOn) WiFi.softAP(SETUP_AP_SSID, SETUP_AP_PASS);
+  } else {
+    WiFi.disconnect();  // 진행 중인 시도가 있으면 정리
+  }
+  WiFi.begin(ssid.c_str(), Store::wifiPass().c_str());
+}
+
 static void wifiLoop() {
   uint32_t now = millis();
   if (WiFi.isConnected()) {
     staDownSinceMs = 0;
+    if (kickN) Log::printf("Wi-Fi 재접속 성공 (%u회 시도)", kickN);
+    kickN = 0;
+    kickGapMs = KICK_FIRST_MS;
+    nextKickMs = 0;
+    loggedReason = 0;
+    discReason = 0;
     if (!staUpSinceMs) {
       staUpSinceMs = now;
       Log::printf("Wi-Fi 연결됨: %s", WiFi.localIP().toString().c_str());
@@ -99,6 +145,18 @@ static void wifiLoop() {
     staUpSinceMs = 0;
     urlNotified = false;
     if (!staDownSinceMs) staDownSinceMs = now;
+    uint8_t r = discReason;
+    if (r && r != loggedReason) {
+      loggedReason = r;
+      Log::printf("Wi-Fi 끊김 사유: %u %s", r, WiFi.STA.disconnectReasonName((wifi_err_reason_t)r));
+    }
+    // 코어 자동 재접속이 멈춰도 계속 다시 붙는다 (15초 → 30초 → 60초 간격, 무기한)
+    if (!nextKickMs) nextKickMs = now + kickGapMs;
+    if ((int32_t)(now - nextKickMs) >= 0) {
+      staKick();
+      kickGapMs = min<uint32_t>(kickGapMs * 2, KICK_MAX_MS);
+      nextKickMs = millis() + kickGapMs;
+    }
     // 2분 넘게 못 붙으면 설정 AP를 띄워 둔다 (공유기 교체 등)
     if (!apOn && now - staDownSinceMs > 120000) startAp("장시간 접속 실패");
   }
