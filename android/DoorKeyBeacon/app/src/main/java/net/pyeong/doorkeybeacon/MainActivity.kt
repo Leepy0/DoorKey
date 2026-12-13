@@ -132,6 +132,11 @@ class MainActivity : Activity() {
             startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
         })
 
+        // ---- 앱 업데이트
+        root.addView(header("앱 정보"))
+        root.addView(note("버전 ${Updater.currentVersion(this)} · GitHub 릴리스에서 새 버전을 확인합니다 (12시간마다 자동, 새 버전이면 알림)"))
+        root.addView(button("업데이트 확인") { Updater.checkAndPrompt(this, quiet = false) })
+
         root.addView(header("처음 설정"))
         root.addView(note(
             "1. ESP 웹 UI › 기기 › 새 폰 등록 › 등록 시작\n" +
@@ -142,6 +147,21 @@ class MainActivity : Activity() {
             "6. 삼성 설정 › 배터리 › 백그라운드 사용 제한 › '절전 예외 앱'에 이 앱 추가 " +
             "(One UI 버전에 따라 메뉴 이름이 조금 다를 수 있음)"
         ))
+    }
+
+    override fun onPostCreate(savedInstanceState: Bundle?) {
+        super.onPostCreate(savedInstanceState)
+        // 앱을 열 때 자동 확인: 업데이트 알림을 눌러 들어왔거나, 마지막 확인 후 1시간 지났으면
+        val fromNoti = intent?.getBooleanExtra(Updater.EXTRA_SHOW_UPDATE, false) == true
+        if (savedInstanceState == null &&
+            (fromNoti || System.currentTimeMillis() - Prefs.lastUpdateCheck(this) > 60 * 60 * 1000L)) {
+            Updater.checkAndPrompt(this, quiet = !fromNoti)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.getBooleanExtra(Updater.EXTRA_SHOW_UPDATE, false)) Updater.checkAndPrompt(this, quiet = false)
     }
 
     override fun onResume() {

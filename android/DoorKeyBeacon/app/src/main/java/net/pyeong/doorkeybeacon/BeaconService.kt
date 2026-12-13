@@ -159,6 +159,7 @@ class BeaconService : Service() {
                 stopAdvertising()
                 startAdvertising()
             }
+            Updater.maybeCheckInBackground(this@BeaconService)  // 12시간마다 새 앱 버전 확인 → 알림
             handler.postDelayed(this, HEALTH_MS)
         }
     }
