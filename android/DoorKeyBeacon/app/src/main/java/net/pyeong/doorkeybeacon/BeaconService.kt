@@ -4,9 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.AlarmManager
 import android.app.Notification
-import android.app.AlarmManager
 import android.app.NotificationChannel
-import android.app.AlarmManager
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
@@ -159,6 +157,7 @@ class BeaconService : Service() {
                 stopAdvertising()
                 startAdvertising()
             }
+            Updater.maybeCheckInBackground(this@BeaconService)  // 12시간마다 새 앱 버전 확인 → 알림
             handler.postDelayed(this, HEALTH_MS)
         }
     }

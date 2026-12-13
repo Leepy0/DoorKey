@@ -59,4 +59,10 @@ object Prefs {
         2 -> AdvertisingSetParameters.TX_POWER_HIGH
         else -> AdvertisingSetParameters.TX_POWER_MEDIUM
     }
+
+    // 앱 업데이트 확인 (Updater)
+    fun lastUpdateCheck(c: Context) = sp(c).getLong("upd_check", 0L)
+    fun setLastUpdateCheck(c: Context, v: Long) = sp(c).edit().putLong("upd_check", v).apply()
+    fun notifiedVersion(c: Context) = sp(c).getString("upd_notified", "") ?: ""
+    fun setNotifiedVersion(c: Context, v: String) = sp(c).edit().putString("upd_notified", v).apply()
 }

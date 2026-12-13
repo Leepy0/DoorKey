@@ -85,7 +85,26 @@ PAT는 24시간이면 만료돼서 OAuth 앱을 만들어야 합니다. ESP가 �
 
 **Gradle을 새로 받지 않습니다.** AGP 8.7.3 / Kotlin 2.0.21 / Gradle 8.9이고, 외부 라이브러리가 하나도 없습니다(Compose도 안 씀). Gradle wrapper(jar 포함)도 들어 있어서 wrapper 생성 단계도 없습니다. Sync는 캐시에서 바로 끝나야 정상입니다.
 
-Build › Build APK(s) 또는 USB 디버깅으로 바로 Run.
+Build › Build APK(s) 또는 USB 디버깅으로 바로 Run. (1.2부터는 처음 한 번만, 이후는 아래 자동 업데이트)
+
+### 4-1. 앱 자동 업데이트 (1.2~)
+
+GitHub Actions(`.github/workflows/android.yml`)가 서명된 APK를 빌드해 **`app-v<버전>` 릴리스**로 올리고, 앱이 확인해서 설치 팝업을 띄웁니다.
+
+- 앱: 열 때(1시간 간격) + 비컨 서비스가 12시간마다 확인 → 새 버전이면 알림/팝업 → **업데이트** → 설치 확인
+- 처음 한 번은 '이 출처 허용'(알 수 없는 앱 설치) 권한을 켜야 합니다 (팝업이 설정 화면으로 안내)
+- 펌웨어 OTA는 `releases/latest`(v* 태그)를 보므로 앱 릴리스는 latest로 표시하지 않습니다
+
+**릴리스 방법**: `app/build.gradle.kts`의 `versionCode`(+1)·`versionName`을 올린 뒤
+- `release` 브랜치 push (펌웨어와 함께 묶어서 릴리스), 또는
+- Actions › Build beacon app › Run workflow › **릴리스까지 만들기** 체크
+- 같은 버전 릴리스가 이미 있으면 건너뜀. 릴리스 메모 = 커밋 제목
+
+**서명 키 (최초 1회, 레포 secret)**: 업데이트는 폰에 깔린 앱과 **같은 키**로 서명돼야 설치됩니다. 지금 앱은 Android Studio 디버그 키로 빌드됐으므로 그 키스토어를 넣습니다.
+- Settings › Secrets and variables › Actions › New repository secret
+  - `ANDROID_KEYSTORE_B64` = 디버그 키스토어를 base64로 (Windows PowerShell: `[Convert]::ToBase64String([IO.File]::ReadAllBytes("$env:USERPROFILE\.android\debug.keystore")) | Set-Clipboard` 후 붙여넣기)
+- 디버그 키면 비밀번호 secret은 필요 없음 (기본 `android` / `androiddebugkey`). 다른 키스토어면 `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`도 추가
+- 다른 PC에서 빌드해 깔았던 앱이면 서명이 달라 "업데이트 설치 실패(서명이 다름)"가 뜹니다 → 그 PC의 debug.keystore를 쓰거나, CI APK로 한 번 지우고 다시 설치 (비컨 키 다시 입력)
 
 앱에서:
 1. **권한 허용** (블루투스 광고, 알림)
