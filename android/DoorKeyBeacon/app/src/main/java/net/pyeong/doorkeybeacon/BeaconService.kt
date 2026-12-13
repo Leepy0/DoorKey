@@ -2,8 +2,11 @@ package net.pyeong.doorkeybeacon
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.AlarmManager
 import android.app.Notification
+import android.app.AlarmManager
 import android.app.NotificationChannel
+import android.app.AlarmManager
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
@@ -24,12 +27,14 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 
 /**
  * 폰이 BLE 광고를 계속 내보내게 하는 포그라운드 서비스.
  *
  * 광고 주소는 안드로이드가 폰의 IRK로 만든 RPA(약 15분마다 바뀜)라서,
- * ESP는 등록 때 받은 IRK로 "이 폰"임을 확인한다. 앱에 비밀값은 없다.
+ * ESP는 등록 때 받은 IRK로 "이 폰"임을 확인한다.
+ * 비컨 키를 넣으면 광고에 1분마다 바뀌는 시간 코드(BeaconTag)를 붙여, 녹음한 광고를 다시 틀어 문을 여는 것을 막는다.
  */
 class BeaconService : Service() {
 
@@ -37,6 +42,7 @@ class BeaconService : Service() {
         private const val CH_ID = "beacon"
         private const val NOTI_ID = 1
         private const val ACTION_RESTART = "restart"
+        private const val ACTION_TICK = "tick"
         private const val HEALTH_MS = 10 * 60 * 1000L
         private const val RETRY_MS = 30 * 1000L
 
@@ -65,10 +71,13 @@ class BeaconService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private var advertiser: BluetoothLeAdvertiser? = null
     private var started = false  // startAdvertisingSet 호출 후 stop 전까지
+    private var advSet: AdvertisingSet? = null
+    private var tagSlot = -1L      // 지금 광고 중인 시간 코드의 칸
 
     private val callback = object : AdvertisingSetCallback() {
         override fun onAdvertisingSetStarted(set: AdvertisingSet?, txPower: Int, st: Int) {
             if (st == ADVERTISE_SUCCESS) {
+                advSet = set
                 advertising = true
                 since = System.currentTimeMillis()
                 setStatus("광고 중 (송신 ${txPower}dBm)")
@@ -82,7 +91,61 @@ class BeaconService : Service() {
 
         override fun onAdvertisingSetStopped(set: AdvertisingSet?) {
             advertising = false
+            advSet = null
         }
+    }
+
+    // 1분마다 시간 코드 갱신. 화면이 꺼져 CPU가 잠들면 Handler가 늦어지므로 알람으로도 깨운다 (ESP는 ±10분 인정)
+    private val tagTick = object : Runnable {
+        override fun run() {
+            updateTag()
+            scheduleTick()
+        }
+    }
+
+    private fun tickIntent(): PendingIntent = PendingIntent.getService(
+        this, 1, Intent(this, BeaconService::class.java).setAction(ACTION_TICK),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+    )
+
+    private fun scheduleTick() {
+        handler.removeCallbacks(tagTick)
+        if (Prefs.beaconKey(this) == null) return
+        val wait = BeaconTag.SLOT_MS - System.currentTimeMillis() % BeaconTag.SLOT_MS + 300
+        handler.postDelayed(tagTick, wait)
+        val am = getSystemService(AlarmManager::class.java) ?: return
+        val pi = tickIntent()
+        try {
+            am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + wait, pi)
+        } catch (_: Exception) {
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun updateTag() {
+        val set = advSet ?: return
+        if (Prefs.beaconKey(this) == null) return
+        val slot = BeaconTag.slotNow()
+        if (slot == tagSlot) return
+        try {
+            set.setAdvertisingData(buildData())
+            tagSlot = slot
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun buildData(): AdvertiseData {
+        val b = AdvertiseData.Builder()
+            .addServiceUuid(Prefs.SERVICE_UUID)
+            .setIncludeDeviceName(false)
+            .setIncludeTxPowerLevel(false)
+        val key = Prefs.beaconKey(this)
+        if (key != null) {
+            val slot = BeaconTag.slotNow()
+            b.addManufacturerData(BeaconTag.COMPANY_ID, BeaconTag.tag(key, slot))
+            tagSlot = slot
+        }
+        return b.build()
     }
 
     private val retry = Runnable { startAdvertising() }
@@ -134,6 +197,11 @@ class BeaconService : Service() {
             return START_NOT_STICKY
         }
         running = true
+        if (intent?.action == ACTION_TICK) {
+            updateTag()
+            scheduleTick()
+            return START_STICKY
+        }
         if (intent?.action == ACTION_RESTART || !started) {
             stopAdvertising()
             startAdvertising()
@@ -175,14 +243,12 @@ class BeaconService : Service() {
             .setInterval(Prefs.interval(this))
             .setTxPowerLevel(Prefs.txPower(this))
             .build()
-        val data = AdvertiseData.Builder()
-            .addServiceUuid(Prefs.SERVICE_UUID)
-            .setIncludeDeviceName(false)
-            .setIncludeTxPowerLevel(false)
-            .build()
+        // 플래그 3 + 서비스 UUID 18 + 시간 코드 10 = 31바이트 (레거시 광고 최대치)
+        val data = buildData()
         try {
             adv.startAdvertisingSet(params, data, null, null, null, callback)
             started = true
+            scheduleTick()
             setStatus("광고 시작 중")
         } catch (e: Exception) {
             setStatus("광고 시작 오류: ${e.message}")
@@ -200,10 +266,15 @@ class BeaconService : Service() {
         }
         started = false
         advertising = false
+        advSet = null
     }
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
+        try {
+            getSystemService(AlarmManager::class.java)?.cancel(tickIntent())
+        } catch (_: Exception) {
+        }
         stopAdvertising()
         try {
             unregisterReceiver(btReceiver)

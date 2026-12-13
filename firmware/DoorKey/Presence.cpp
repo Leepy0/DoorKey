@@ -15,6 +15,8 @@ static uint32_t lastUnlockReqMs = 0;
 static bool delayOn[MAX_DEVICES];
 static uint32_t delayDetMs[MAX_DEVICES];
 static uint32_t presNextMs[MAX_DEVICES];  // 다음 SmartThings 위치 조회 시각 (millis)
+static const uint32_t ST_WAIT_SEC = 300;      // 귀가 감지 후 SmartThings '집'을 기다리는 최대 시간
+static const uint32_t ST_WAIT_POLL_SEC = 10;  // 그동안 위치 조회 주기
 
 static const char* devName(int slot) { return Store::devices()[slot].name; }
 static bool hasPres(int slot) { return Store::devices()[slot].presId[0] != 0; }
@@ -48,6 +50,11 @@ static void setStV(int slot, St s, bool log, const char* fmt, va_list ap) {
     r.arrFirstRssi = -127;
     r.arrAboveMs = 0;
     r.arrDetN = 0;
+  }
+  if (s != St::Home) r.stWait = false;
+  if (s == St::Away && r.st != St::Away) {
+    r.tagRej = 0;
+    r.tagNotified = false;
   }
   if (s == St::Unseen && r.st != St::Unseen) {
     r.staleNotified = false;
@@ -173,7 +180,7 @@ static void presPoll(int slot, const Rt& r, uint32_t now) {
   const Device& dv = Store::devices()[slot];
   if (!dv.presId[0] || (int32_t)(now - presNextMs[slot]) < 0) return;
   if (Net::requestPresence(slot, dv.name, dv.presId))
-    presNextMs[slot] = now + (r.st == St::Unseen ? PRES_POLL_FAST_SEC : PRES_POLL_SLOW_SEC) * 1000UL;
+    presNextMs[slot] = now + (r.stWait ? ST_WAIT_POLL_SEC : r.st == St::Unseen ? PRES_POLL_FAST_SEC : PRES_POLL_SLOW_SEC) * 1000UL;
 }
 
 // ---------------------------------------------------------------- 귀가 기록 (Trace)
@@ -412,9 +419,64 @@ static uint32_t awaySecAt(const Rt& r, uint32_t ms) {
   return d > 0 ? (uint32_t)d / 1000 : 0;
 }
 
+// 귀가 확정 뒤 마지막 단계: 쿨다운이면 열지 않고, 아니면 (지연 후) 연다
+static void openOrCooldown(int slot, Rt& r, const Ble::Det& d, const Params& P, uint32_t awaySec, const char* via) {
+  if (lastUnlockReqMs && millis() - lastUnlockReqMs < P.cooldownSec * 1000UL) {
+    epStart(slot, r, d, true, "cooldown", false, false, awaySec);  // 같이 들어온 사람: 따로 묻지 않음
+    setSt(slot, St::Home, "귀가 — 방금 열려서 다시 열지 않음");
+    return;
+  }
+  lastUnlockReqMs = millis() | 1;
+  if (P.unlockDelaySec) {
+    delayOn[slot] = true;
+    delayDetMs[slot] = d.ms;
+  } else {
+    Net::requestUnlock(devName(slot), d.ms, false);
+  }
+  Led::set(0, 60, 0, 3000);
+  epStart(slot, r, d, true, "open", true, true, awaySec);
+  if (P.unlockDelaySec)
+    setSt(slot, St::Home, "귀가 %d dBm, 외출 %lu분%s → %u초 뒤 문 열기", d.rssi, (unsigned long)(awaySec / 60), via,
+          (unsigned)P.unlockDelaySec);
+  else
+    setSt(slot, St::Home, "귀가 %d dBm, 외출 %lu분%s → 문 열기", d.rssi, (unsigned long)(awaySec / 60), via);
+}
+
+// SmartThings 위치가 '집'이고, 그 값을 귀가 감지 무렵 이후에 받았는가
+static bool stHomeFresh(int slot, uint32_t sinceMs) {
+  Net::Pres p = Net::pres(slot);
+  return p.val == 1 && p.okMs && (int32_t)(p.okMs - sinceMs) >= -15000;
+}
+
 static void handleArrival(int slot, Rt& r, const Ble::Det& d, const Params& P) {
   if (d.rssi < P.arriveRssi) {
     r.streak = 0;
+    return;
+  }
+  const Device& dv = Store::devices()[slot];
+  if (dv.hasBkey && d.tag != Ble::TAG_OK) {
+    // 비컨 키가 있는 폰은 시간 코드가 맞는 앱 광고만 귀가로 센다
+    r.streak = 0;
+    // 폰의 다른 광고(코드 없음)는 그냥 무시. 앱 광고인데 코드가 안 맞거나, 코드가 틀린 것만 센다
+    if (!(d.app || d.tag == Ble::TAG_BAD)) return;
+    if (r.tagRej < 65535) r.tagRej++;
+    if (r.tagRej >= 3 && !r.tagNotified) {
+      r.tagNotified = true;
+      const char* why = d.tag == Ble::TAG_NOTIME ? "ESP 시각 미동기" : d.tag == Ble::TAG_BAD ? "코드 틀림" : "코드 없음";
+      Log::printf("[%s] 귀가 신호 %d dBm 무시 — 앱 광고 시간 코드 %s (앱 비컨 키·폰 시계 확인, 또는 녹음 광고 재생)",
+                  devName(slot), d.rssi, why);
+      JsonDocument tr;
+      tr["ev"] = "tag_reject";
+      tr["who"] = devName(slot);
+      tr["slot"] = slot;
+      tr["rssi"] = d.rssi;
+      tr["tag"] = d.tag;
+      Trace::add(tr, true);
+      char m[200];
+      snprintf(m, sizeof(m), "%s 귀가 신호를 받았지만 열지 않음 — 앱 시간 코드 %s. 본인이면 비컨 앱의 키와 폰 시계를 확인하세요.",
+               devName(slot), why);
+      Net::notify(m);
+    }
     return;
   }
   if (r.streak == 0 || d.ms - r.streakFirstMs > 5000) {
@@ -439,24 +501,17 @@ static void handleArrival(int slot, Rt& r, const Ble::Det& d, const Params& P) {
   } else if (!inActiveHours(P)) {
     epStart(slot, r, d, true, "hours", false, true, awaySec, "허용 시간대 아님");
     setSt(slot, St::Home, "귀가 — 허용 시간대가 아니라 열지 않음");
-  } else if (lastUnlockReqMs && d.ms - lastUnlockReqMs < P.cooldownSec * 1000UL) {
-    epStart(slot, r, d, true, "cooldown", false, false, awaySec);  // 같이 들어온 사람: 따로 묻지 않음
-    setSt(slot, St::Home, "귀가 — 방금 열려서 다시 열지 않음");
+  } else if (P.requireStHome && !dv.hasBkey && hasPres(slot) && !stHomeFresh(slot, d.ms)) {
+    // 아이폰 등 시간 코드가 없는 폰: SmartThings가 '집'이 될 때까지 기다린다 (tick에서 확인)
+    setSt(slot, St::Home, "귀가 %d dBm — SmartThings 위치 '집' 확인 대기 (최대 %lu분)", d.rssi,
+          (unsigned long)(ST_WAIT_SEC / 60));
+    r.stWait = true;
+    r.stWaitMs = d.ms;
+    r.stWaitAway = awaySec;
+    r.stWaitDet = d;
+    presNextMs[slot] = millis();
   } else {
-    lastUnlockReqMs = d.ms;
-    if (P.unlockDelaySec) {
-      delayOn[slot] = true;
-      delayDetMs[slot] = d.ms;
-    } else {
-      Net::requestUnlock(devName(slot), d.ms, false);
-    }
-    Led::set(0, 60, 0, 3000);
-    epStart(slot, r, d, true, "open", true, true, awaySec);
-    if (P.unlockDelaySec)
-      setSt(slot, St::Home, "귀가 %d dBm, 외출 %lu분 → %u초 뒤 문 열기", d.rssi, (unsigned long)(awaySec / 60),
-            (unsigned)P.unlockDelaySec);
-    else
-      setSt(slot, St::Home, "귀가 %d dBm, 외출 %lu분 → 문 열기", d.rssi, (unsigned long)(awaySec / 60));
+    openOrCooldown(slot, r, d, P, awaySec, "");
   }
 }
 
@@ -593,6 +648,17 @@ void tick() {
           setSt(slot, St::Away, "시작 후 계속 미감지 → 외출로 간주");
           traceAway(slot, r, "boot");
         }
+      }
+    }
+    if (r.stWait) {
+      if (stHomeFresh(slot, r.stWaitMs)) {
+        r.stWait = false;
+        openOrCooldown(slot, r, r.stWaitDet, P, r.stWaitAway, ", SmartThings '집' 확인");
+      } else if (now - r.stWaitMs > ST_WAIT_SEC * 1000UL) {
+        r.stWait = false;
+        epStart(slot, r, r.stWaitDet, true, "st_wait", false, true, r.stWaitAway, "SmartThings 위치가 '집'으로 안 바뀜");
+        setSt(slot, St::Home, "귀가 — %lu분 동안 SmartThings 위치가 '집'으로 안 바뀌어 열지 않음",
+              (unsigned long)(ST_WAIT_SEC / 60));
       }
     }
     if (delayOn[slot] && now - delayDetMs[slot] >= P.unlockDelaySec * 1000UL) {

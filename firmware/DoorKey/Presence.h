@@ -17,6 +17,8 @@
 //                       조회가 안 되면 → 설정에 따라 BLE 이탈 신호로 판단하거나, 외출로 바꾸지 않음
 //     위치 기기 ID 없음: 사라지기 직전 최대 RSSI >= exitRssi (현관으로 나간 것으로 봄)
 //  외출 ──RSSI >= arriveRssi 감지 ×confirmCount──> 재실 + 문 열기
+//     비컨 키가 있는 폰: 앱 광고의 시간 코드가 맞는 광고만 센다 (녹음한 광고 재생 방지)
+//     비컨 키 없는 폰 + 'SmartThings 집 확인' 켬: 위치가 '집'이 된 뒤에 연다 (최대 ST_WAIT_SEC)
 //     단, 짧은 외출 / 외출 전 BLE 주소 재등장 / 자동 열기 꺼짐 / 허용 시간대 아님 / 쿨다운이면 열지 않음
 namespace Presence {
 
@@ -57,6 +59,13 @@ struct Rt {
   int8_t arrFirstRssi = -127;
   uint32_t arrAboveMs = 0;     // 귀가 기준 신호를 처음 넘은 시각
   uint16_t arrDetN = 0;        // 그 뒤 판정까지 받은 광고 수
+  // 재생 방지
+  uint16_t tagRej = 0;         // 이번 외출 중 시간 코드가 없거나 틀려서 무시한 귀가 신호 수
+  bool tagNotified = false;
+  bool stWait = false;         // 귀가 감지 후 SmartThings '집' 확인을 기다리는 중
+  uint32_t stWaitMs = 0;
+  uint32_t stWaitAway = 0;
+  Ble::Det stWaitDet = {};
 };
 
 void begin();

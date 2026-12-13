@@ -20,6 +20,7 @@ struct Params {
   bool keepWarm = true;          // 외출 중 SmartThings TLS 연결 미리 유지
   bool presFallback = false;     // SmartThings 위치 조회가 안 될 때 BLE 이탈 신호만으로 외출 판단 (기본: 외출로 안 바꿈)
   bool labelAsk = true;          // 귀가할 때마다 '일찍/정상/늦음' 버튼이 달린 알림 (명령 토픽이 있어야 버튼이 동작)
+  bool requireStHome = false;    // 비컨 키 없는 폰(아이폰): 귀가 때 SmartThings 위치가 '집'으로 바뀐 뒤에만 열기 (재생 공격 방지, 늦게 열릴 수 있음)
 };
 
 struct Device {
@@ -29,6 +30,8 @@ struct Device {
   uint8_t irk[16] = {0};  // 빅엔디언
   char idAddr[18] = {0};  // 페어링 때 받은 폰의 신원 주소 (수동 추가면 빈 값)
   char presId[40] = {0};  // SmartThings 폰 위치(재실) 기기 ID. 비우면 위치 확인 안 함
+  bool hasBkey = false;   // 비컨 키가 있으면 귀가 판정에 앱 광고의 시간 코드가 맞아야 한다 (갤럭시 앱)
+  uint8_t bkey[16] = {0};
 };
 
 struct StConf {
@@ -56,6 +59,7 @@ int addDevice(const char* name, const uint8_t irkBE[16], const char* idAddr = ""
 bool updateDevice(int slot, const char* name, bool enabled);
 bool setPresId(int slot, const char* id);  // 반환: 바뀌었으면 true
 bool deleteDevice(int slot);
+bool setBeaconKey(int slot, const uint8_t* key);  // nullptr = 해제
 void saveDevices();
 
 // ---- 여러 태스크에서 접근 (내부 잠금) ----
@@ -74,6 +78,8 @@ void setAdminPass(const String& p);
 
 String ntfyUrl();
 void setNtfyUrl(const String& u);
+String ntfyToken();  // ntfy 접근 토큰 (tk_…). 알림·명령 토픽 요청에 Authorization: Bearer 로 붙인다
+void setNtfyToken(const String& t);
 
 String hbUrl();  // Heartbeat URL (비우면 끔)
 void setHbUrl(const String& u);
@@ -82,6 +88,9 @@ String cmdUrl();  // ntfy 명령 토픽 URL (비우면 끔)
 void setCmdUrl(const String& u);
 String traceUrl();  // 귀가 기록 업로드 URL (Google Apps Script 웹 앱, 비우면 기기에만 저장)
 void setTraceUrl(const String& u);
+
+bool stTlsPinned();  // SmartThings 인증서 확인에 한 번이라도 성공했는가 (그 뒤로는 확인 강제)
+void setStTlsPinned(bool v);
 
 String cmdSince();  // 마지막으로 처리한 메시지 ID
 void setCmdSince(const String& id);

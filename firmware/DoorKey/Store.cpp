@@ -38,6 +38,7 @@ void paramsToJson(JsonObject o) {
   o["keepWarm"] = P.keepWarm;
   o["presFallback"] = P.presFallback;
   o["labelAsk"] = P.labelAsk;
+  o["requireStHome"] = P.requireStHome;
 }
 
 // 범위 검사 후 반영. 없는 키는 유지
@@ -64,6 +65,7 @@ bool paramsFromJson(JsonObjectConst o, String& err) {
   takeBool(o, "keepWarm", n.keepWarm);
   takeBool(o, "presFallback", n.presFallback);
   takeBool(o, "labelAsk", n.labelAsk);
+  takeBool(o, "requireStHome", n.requireStHome);
   if (!takeInt(o, "arriveRssi", n.arriveRssi, -100, -30, err)) return false;
   if (!takeInt(o, "confirmCount", n.confirmCount, 1, 5, err)) return false;
   if (!takeInt(o, "exitRssi", n.exitRssi, -100, -30, err)) return false;
@@ -116,6 +118,11 @@ void saveDevices() {
     o["enabled"] = D[i].enabled;
     o["id"] = D[i].idAddr;
     o["pres"] = D[i].presId;
+    if (D[i].hasBkey) {
+      char bk[33];
+      Irk::toHex(D[i].bkey, bk);
+      o["bkey"] = bk;
+    }
   }
   String s;
   serializeJson(doc, s);
@@ -139,6 +146,7 @@ static void loadDevices() {
     setName(d.name, sizeof(d.name), o["name"] | "기기");
     strlcpy(d.idAddr, o["id"] | "", sizeof(d.idAddr));
     strlcpy(d.presId, o["pres"] | "", sizeof(d.presId));
+    d.hasBkey = Irk::fromHex(o["bkey"] | "", d.bkey);
     memcpy(d.irk, irk, 16);
   }
 }
@@ -182,6 +190,15 @@ bool setPresId(int slot, const char* id) {
   if (slot < 0 || slot >= MAX_DEVICES || !D[slot].used) return false;
   if (strcmp(D[slot].presId, id ? id : "") == 0) return false;
   strlcpy(D[slot].presId, id ? id : "", sizeof(D[slot].presId));
+  saveDevices();
+  return true;
+}
+
+bool setBeaconKey(int slot, const uint8_t* key) {
+  if (slot < 0 || slot >= MAX_DEVICES || !D[slot].used) return false;
+  D[slot].hasBkey = key != nullptr;
+  if (key) memcpy(D[slot].bkey, key, 16);
+  else memset(D[slot].bkey, 0, 16);
   saveDevices();
   return true;
 }
@@ -274,6 +291,14 @@ String ntfyUrl() {
   Lock l;
   return prefs.getString("ntfy", "");
 }
+String ntfyToken() {
+  Lock l;
+  return prefs.getString("ntfy_tok", "");
+}
+void setNtfyToken(const String& t) {
+  Lock l;
+  prefs.putString("ntfy_tok", t);
+}
 void setNtfyUrl(const String& u) {
   Lock l;
   prefs.putString("ntfy", u);
@@ -310,6 +335,14 @@ String cmdSince() {
   Lock l;
   return prefs.getString("cmd_since", "");
 }
+bool stTlsPinned() {
+  Lock l;
+  return prefs.getBool("st_pin", false);
+}
+void setStTlsPinned(bool v) {
+  Lock l;
+  prefs.putBool("st_pin", v);
+}
 void setCmdSince(const String& id) {
   Lock l;
   prefs.putString("cmd_since", id);
@@ -330,6 +363,11 @@ void exportJson(JsonDocument& doc) {
     o["enabled"] = D[i].enabled;
     o["id"] = D[i].idAddr;
     o["pres"] = D[i].presId;
+    if (D[i].hasBkey) {
+      char bk[33];
+      Irk::toHex(D[i].bkey, bk);
+      o["bkey"] = bk;
+    }
   }
   StConf c = getSt();
   JsonObject st = root["st"].to<JsonObject>();
@@ -342,6 +380,7 @@ void exportJson(JsonDocument& doc) {
   st["command"] = c.command;
   st["args"] = c.args;
   root["ntfy"] = ntfyUrl();
+  root["ntfyToken"] = ntfyToken();
   root["hb"] = hbUrl();
   root["cmd"] = cmdUrl();
   root["trace"] = traceUrl();
@@ -374,6 +413,7 @@ bool importJson(JsonDocument& doc, String& err) {
     setName(nd[n].name, sizeof(nd[n].name), o["name"] | "기기");
     strlcpy(nd[n].idAddr, o["id"] | "", sizeof(nd[n].idAddr));
     strlcpy(nd[n].presId, o["pres"] | "", sizeof(nd[n].presId));
+    nd[n].hasBkey = Irk::fromHex(o["bkey"] | "", nd[n].bkey);
     memcpy(nd[n].irk, irk, 16);
     n++;
   }
@@ -395,6 +435,7 @@ bool importJson(JsonDocument& doc, String& err) {
     setSt(c);
   }
   if (root["ntfy"].is<const char*>()) setNtfyUrl(root["ntfy"].as<const char*>());
+  if (root["ntfyToken"].is<const char*>()) setNtfyToken(root["ntfyToken"].as<const char*>());
   if (root["hb"].is<const char*>()) setHbUrl(root["hb"].as<const char*>());
   if (root["cmd"].is<const char*>()) setCmdUrl(root["cmd"].as<const char*>());
   if (root["trace"].is<const char*>()) setTraceUrl(root["trace"].as<const char*>());

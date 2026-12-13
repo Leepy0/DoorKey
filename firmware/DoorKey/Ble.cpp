@@ -7,6 +7,8 @@
 #include "Presence.h"
 #include "Store.h"
 #include <atomic>
+#include <time.h>
+#include "mbedtls/md.h"
 
 namespace Ble {
 
@@ -15,8 +17,13 @@ namespace Ble {
 struct IrkEnt {
   uint8_t slot;
   uint8_t irk[16];
+  bool hasB;
+  uint8_t bkey[16];
 };
 static IrkEnt irkTab[MAX_DEVICES];
+// 기기별 마지막으로 맞았던 앱 광고 코드 (같은 코드가 1분 동안 반복되므로 HMAC을 매번 다시 하지 않는다)
+static uint8_t okTag[MAX_DEVICES][6];
+static uint32_t okSlot[MAX_DEVICES];
 static int irkN = 0;
 static std::atomic<uint32_t> irkGen{1};
 static SemaphoreHandle_t irkMtx = nullptr;
@@ -35,7 +42,7 @@ static QueueHandle_t detQ = nullptr;
 
 static std::atomic<uint32_t> stAdv{0}, stRpa{0}, stHit{0}, stDrop{0};
 static std::atomic<uint32_t> appMs{0};
-static std::atomic<int8_t> appRssi{0}, appSlot{-1};
+static std::atomic<int8_t> appRssi{0}, appSlot{-1}, appTag{0};
 static NimBLEUUID appUuid(APP_BEACON_UUID);
 
 void rebuildIrkTable() {
@@ -46,9 +53,13 @@ void rebuildIrkTable() {
     if (!d[i].used || !d[i].enabled) continue;
     irkTab[irkN].slot = i;
     memcpy(irkTab[irkN].irk, d[i].irk, 16);
+    irkTab[irkN].hasB = d[i].hasBkey;
+    memcpy(irkTab[irkN].bkey, d[i].bkey, 16);
     irkN++;
   }
   irkGen++;  // 캐시 무효화
+  memset(okSlot, 0, sizeof(okSlot));  // 키가 바뀌었을 수 있으니 맞았던 코드도 잊는다
+  memset(okTag, 0, sizeof(okTag));
   xSemaphoreGive(irkMtx);
 }
 
@@ -77,6 +88,57 @@ static int lookup(const uint8_t* a) {
   c.gen = gen;
   cacheNext = (cacheNext + 1) % CACHE_N;
   return slot;
+}
+
+// ---------------------------------------------------------------- 앱 광고 시간 코드
+
+static const int BEACON_SLOT_SEC = 60;
+// ±10분: 화면이 꺼진 폰은 절전 때문에 코드 갱신이 몇 분 늦을 수 있다. 녹음한 광고는 이 시간이 지나면 못 쓴다
+static const int BEACON_SKEW_SLOTS = 10;
+
+void beaconTag(const uint8_t key[16], uint32_t timeSlot, uint8_t out[6]) {
+  uint8_t msg[7] = {'D', 'K', '1', (uint8_t)(timeSlot >> 24), (uint8_t)(timeSlot >> 16), (uint8_t)(timeSlot >> 8),
+                    (uint8_t)timeSlot};
+  uint8_t mac[32];
+  mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), key, 16, msg, sizeof(msg), mac);
+  memcpy(out, mac, 6);
+}
+
+
+// 제조사 데이터에서 코드를 꺼내 확인 (BLE 호스트 태스크)
+static int8_t checkTag(int slot, const NimBLEAdvertisedDevice* d) {
+  bool hasB = false;
+  uint8_t key[16];
+  if (xSemaphoreTake(irkMtx, pdMS_TO_TICKS(5)) != pdTRUE) return TAG_BAD;
+  for (int j = 0; j < irkN; j++) {
+    if (irkTab[j].slot == slot) {
+      hasB = irkTab[j].hasB;
+      memcpy(key, irkTab[j].bkey, 16);
+      break;
+    }
+  }
+  xSemaphoreGive(irkMtx);
+  if (!hasB) return TAG_NONE;
+  if (!d->haveManufacturerData()) return TAG_NONE;
+  std::string md = d->getManufacturerData();
+  if (md.size() != 8 || (uint8_t)md[0] != 0xFF || (uint8_t)md[1] != 0xFF) return TAG_NONE;
+  const uint8_t* tag = (const uint8_t*)md.data() + 2;
+  time_t now = time(nullptr);
+  if (now < 1700000000) return TAG_NOTIME;
+  uint32_t cur = (uint32_t)now / BEACON_SLOT_SEC;
+  if (memcmp(okTag[slot], tag, 6) == 0 && (int32_t)(cur - okSlot[slot]) <= BEACON_SKEW_SLOTS &&
+      (int32_t)(okSlot[slot] - cur) <= BEACON_SKEW_SLOTS)
+    return TAG_OK;
+  for (int k = -BEACON_SKEW_SLOTS; k <= BEACON_SKEW_SLOTS; k++) {
+    uint8_t want[6];
+    beaconTag(key, cur + k, want);
+    if (memcmp(want, tag, 6) == 0) {
+      memcpy(okTag[slot], tag, 6);
+      okSlot[slot] = cur + k;
+      return TAG_OK;
+    }
+  }
+  return TAG_BAD;
 }
 
 // ---------------------------------------------------------------- 스캔
@@ -135,6 +197,7 @@ Stats stats() {
   s.appBeaconMs = appMs;
   s.appBeaconRssi = appRssi;
   s.appBeaconSlot = appSlot;
+  s.appBeaconTag = appTag;
   return s;
 }
 
