@@ -1,6 +1,7 @@
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
 }
 
 android {
@@ -11,8 +12,8 @@ android {
         applicationId = "net.pyeong.doorkeybeacon"
         minSdk = 29
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.2"
+        versionCode = 4
+        versionName = "1.3"
     }
 
     // CI(GitHub Actions): 레포 secret의 키스토어로 서명. 로컬(Android Studio): 디버그 키.
@@ -45,8 +46,19 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
+
+    buildFeatures {
+        compose = true
+    }
 }
 
-// 외부 라이브러리 없음 (플랫폼 API만 사용)
+// 화면: Jetpack Compose + Material 3 (stable). CI(GitHub Actions)가 의존성을 받아 빌드한다
 dependencies {
+    val composeBom = platform("androidx.compose:compose-bom:2024.12.01")  // Compose 1.7.6, Material3 1.3.1
+    implementation(composeBom)
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.foundation:foundation")
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-core")
+    implementation("androidx.activity:activity-compose:1.9.3")
 }

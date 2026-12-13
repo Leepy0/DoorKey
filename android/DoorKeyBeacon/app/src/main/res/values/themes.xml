@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 창 배경만 정함. 화면 색·글꼴은 Compose 테마(Theme.kt) 한 곳에서 정의 -->
+    <style name="Theme.DoorKey" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@android:color/white</item>
+    </style>
+</resources>

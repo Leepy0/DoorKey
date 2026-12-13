@@ -65,4 +65,8 @@ object Prefs {
     fun setLastUpdateCheck(c: Context, v: Long) = sp(c).edit().putLong("upd_check", v).apply()
     fun notifiedVersion(c: Context) = sp(c).getString("upd_notified", "") ?: ""
     fun setNotifiedVersion(c: Context, v: String) = sp(c).edit().putString("upd_notified", v).apply()
+
+    /** 화면에서 '업데이트됨' 안내를 확인한 버전 */
+    fun seenVersion(c: Context) = sp(c).getString("seen_version", "") ?: ""
+    fun setSeenVersion(c: Context, v: String) = sp(c).edit().putString("seen_version", v).apply()
 }

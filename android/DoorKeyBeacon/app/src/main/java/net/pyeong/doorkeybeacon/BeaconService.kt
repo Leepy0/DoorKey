@@ -49,6 +49,8 @@ class BeaconService : Service() {
         @Volatile var advertising = false; private set
         @Volatile var status = "정지"; private set
         @Volatile var since = 0L; private set
+        @Volatile var txDbm = 0; private set        // 실제 송신 세기 (광고 시작 콜백 값)
+        @Volatile var tagAt = 0L; private set       // 시간 코드를 마지막으로 광고에 넣은 시각 (화면 표시용)
 
         fun start(c: Context) {
             c.startForegroundService(Intent(c, BeaconService::class.java))
@@ -79,6 +81,8 @@ class BeaconService : Service() {
                 advSet = set
                 advertising = true
                 since = System.currentTimeMillis()
+                txDbm = txPower
+                if (Prefs.beaconKey(this@BeaconService) != null) tagAt = since
                 setStatus("광고 중 (송신 ${txPower}dBm)")
             } else {
                 advertising = false
@@ -129,6 +133,7 @@ class BeaconService : Service() {
         try {
             set.setAdvertisingData(buildData())
             tagSlot = slot
+            tagAt = System.currentTimeMillis()
         } catch (_: Exception) {
         }
     }
