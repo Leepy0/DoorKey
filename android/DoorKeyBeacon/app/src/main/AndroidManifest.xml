@@ -33,13 +33,17 @@
 
         <service
             android:name=".BeaconService"
+            android:directBootAware="true"
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
 
         <receiver
             android:name=".BootReceiver"
+            android:directBootAware="true"
             android:exported="true">
             <intent-filter>
+                <!-- 잠금 해제 전(폰 자동 재시작 직후)에도 광고를 시작한다 -->
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>

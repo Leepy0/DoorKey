@@ -33,6 +33,7 @@ void addLog(const char* msg);  // Log::printf 한 줄 복사
 void uploadLoop(bool force = false);
 
 Info info();
+bool formatted();  // 이번 부팅에 FATFS를 새로 포맷했는가 (처음 또는 깨짐)
 void listJson(JsonArray a);               // [{d:"20261213", size, up}]
 bool open(const String& day, File& f);    // 웹 UI 다운로드용 (읽기)
 
