@@ -20,11 +20,15 @@ static const size_t CHUNK = 12 * 1024;          // 한 번에 올리는 크기 (
 static const uint32_t UP_EVERY_MS = 15 * 60000;  // 쌓인 게 있으면 15분마다
 static const uint32_t UP_RETRY_MS = 5 * 60000;   // 실패하면 5분 뒤
 static const uint32_t KEEP_FREE = 1024 * 1024;   // 남은 공간이 이보다 작으면 오래된(올린) 파일부터 지움
+static const uint32_t KEEP_DAYS = 30;            // 다 올린 파일은 이 날수가 지나면 기기에서 지움 (Drive에는 남음). 파일이 쌓이면 목록 조회가 느려진다
+static const size_t HOLD_MAX = 200;              // 시간 동기 전 줄은 메모리에 들고 있다가 동기되면 제 날짜로 쓴다
+static const uint32_t HOLD_MS = 15 * 60000;      // 부팅 후 이 시간까지 동기 안 되면 00000000 파일에 그냥 쓴다
 
 static QueueHandle_t q = nullptr;
 static SemaphoreHandle_t fsMtx = nullptr;  // 파일 접근
 static SemaphoreHandle_t iMtx = nullptr;   // Info
 static bool mounted = false;
+static bool formattedFlag = false;
 static char bootId[8] = "0000";
 static volatile uint32_t seq = 0;
 static volatile bool urgentFlag = false;
@@ -126,13 +130,71 @@ static void ensureSpace() {
   }
 }
 
+// 다 올린 파일 중 KEEP_DAYS 넘은 것을 지운다. fsMtx를 잡은 상태에서 부른다
+static void pruneOld() {
+  uint32_t ep = epochNow();
+  if (!ep) return;
+  char cut[9];
+  dayKey(ep - KEEP_DAYS * 86400UL, cut);
+  auto v = listFiles();
+  for (auto& r : v) {
+    if (strcmp(r.day.c_str(), cut) >= 0) break;  // 날짜순
+    if (r.off < r.size) continue;                 // 아직 안 올림
+    FFat.remove(pathOf(r.day, ".jsonl"));
+    FFat.remove(pathOf(r.day, ".off"));
+  }
+}
+
 // ---------------------------------------------------------------- 기록 태스크
+
+static std::vector<char*> held;  // 시간 동기 전 줄 ("00000000\t{...}")
+
+// 들고 있던 줄을 쓴다. 시간이 맞았으면 up(millis)으로 ts를 되짚어 제 날짜 파일로
+static void flushHeld() {
+  uint32_t ep = epochNow();
+  uint32_t nowMs = millis();
+  FsLock l;
+  int n = 0;
+  for (char* line : held) {
+    String out;
+    char day[9] = "00000000";
+    if (ep) {
+      JsonDocument d;
+      if (!deserializeJson(d, line + 9)) {
+        uint32_t up = d["up"] | nowMs;
+        uint32_t ts = ep - (nowMs - up) / 1000;
+        d["ts"] = ts;
+        d["tsFix"] = 1;  // 나중에 계산한 시각
+        dayKey(ts, day);
+        serializeJson(d, out);
+      }
+    }
+    if (out.isEmpty()) out = line + 9;
+    File f = FFat.open(pathOf(day, ".jsonl"), FILE_APPEND);
+    if (f) {
+      f.write((const uint8_t*)out.c_str(), out.length());
+      f.write('\n');
+      f.close();
+      n++;
+    }
+    free(line);
+  }
+  held.clear();
+  ILock il;
+  I.lines += n;
+}
 
 static void writerTask(void*) {
   char lastDay[9] = "";
   for (;;) {
     char* line = nullptr;
-    if (xQueueReceive(q, &line, portMAX_DELAY) != pdTRUE || !line) continue;
+    BaseType_t got = xQueueReceive(q, &line, held.empty() ? portMAX_DELAY : pdMS_TO_TICKS(1000));
+    if (!held.empty() && (epochNow() || held.size() >= HOLD_MAX || millis() > HOLD_MS)) flushHeld();
+    if (got != pdTRUE || !line) continue;
+    if (memcmp(line, "00000000", 8) == 0 && !epochNow() && held.size() < HOLD_MAX && millis() < HOLD_MS) {
+      held.push_back(line);
+      continue;
+    }
     // 줄 앞 9바이트: "YYYYMMDD\t"
     char day[9];
     memcpy(day, line, 8);
@@ -141,6 +203,7 @@ static void writerTask(void*) {
       FsLock l;
       if (strcmp(day, lastDay) != 0) {
         ensureSpace();  // 날이 바뀔 때만 확인 (매 줄 확인은 느림)
+        pruneOld();
         strcpy(lastDay, day);
       }
       File f = FFat.open(pathOf(day, ".jsonl"), FILE_APPEND);
@@ -329,6 +392,8 @@ void uploadLoop(bool force) {
 
 // ---------------------------------------------------------------- 조회
 
+bool formatted() { return formattedFlag; }
+
 Info info() {
   Info o;
   {
@@ -381,7 +446,12 @@ void begin() {
   fsMtx = xSemaphoreCreateMutex();
   iMtx = xSemaphoreCreateMutex();
   // 파티션(ffat)이 비어 있거나 처음이면 포맷한다. 파티션 표가 다르면 실패하고 기록만 끈다
-  mounted = FFat.begin(true);
+  mounted = FFat.begin(false);
+  if (!mounted) {
+    // 처음이거나 정전 중 쓰기로 깨짐 → 포맷 (기기에 남은 기록은 사라진다. 알림으로 알린다)
+    formattedFlag = true;
+    mounted = FFat.begin(true);
+  }
   if (!mounted) {
     Serial.println("[trace] FATFS 마운트 실패 — 기록 끔 (Partition Scheme 확인)");
     return;

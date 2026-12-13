@@ -369,6 +369,26 @@ void loop() {
     Log::printf("BLE 스캔이 멈춰 있어 재시작");
     startScan();
   }
+
+  // 스캔 중으로 나오는데 광고가 하나도 안 들어오는 경우 (컨트롤러·공존 문제). 아파트에서는 주변 광고가 끊이지 않는다
+  static uint32_t lastAdv = 0, advChangedMs = 0, kicks = 0;
+  uint32_t now = millis(), adv = stAdv;
+  if (adv != lastAdv || enrolling) {
+    lastAdv = adv;
+    advChangedMs = now;
+    kicks = 0;
+  } else if (now - advChangedMs > 60000 * (kicks + 1)) {
+    if (kicks < 4) {
+      kicks++;
+      Log::printf("BLE 광고가 %lu초째 안 들어옴 — 스캔 재시작 (%lu회)", (unsigned long)((now - advChangedMs) / 1000), (unsigned long)kicks);
+      NimBLEDevice::getScan()->stop();
+      startScan();
+    } else {
+      Log::printf("BLE 광고가 5분째 안 들어옴 — 재부팅");
+      delay(500);
+      ESP.restart();
+    }
+  }
 }
 
 }  // namespace Ble

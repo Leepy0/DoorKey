@@ -1,5 +1,6 @@
 #include "Presence.h"
 #include <time.h>
+#include <Preferences.h>
 #include "Irk.h"
 #include "Led.h"
 #include "Log.h"
@@ -17,6 +18,56 @@ static uint32_t delayDetMs[MAX_DEVICES];
 static uint32_t presNextMs[MAX_DEVICES];  // 다음 SmartThings 위치 조회 시각 (millis)
 
 static const char* devName(int slot) { return Store::devices()[slot].name; }
+
+// ---------------------------------------------------------------- 외출 상태 저장 (재부팅 대비)
+//
+// 정전·업데이트·재부팅으로 외출 중인 폰의 상태를 잃으면, 부팅 후 다시 외출로 판정되기까지(5분+)
+// 귀가해도 문이 열리지 않는다. 그래서 외출로 바뀔 때 NVS에 남기고, 부팅 때 되살린다.
+static const char* PNS = "doorpres";
+static const uint32_t BOOT_SEEN_MS = 90000;  // 되살린 외출인데 부팅 직후 이 안에 보이면 이미 집에 있던 것으로 본다
+
+struct Saved {
+  uint8_t ver = 1;
+  uint8_t irk4[4];       // 같은 폰인지 확인 (IRK 앞 4바이트)
+  uint32_t awayEpoch;    // 외출 시작 (epoch, 0 = 모름)
+  uint8_t recent[16][6]; // 외출 전 본 주소 (재생 방지)
+  uint8_t recentN, recentIdx;
+};
+static bool restored[MAX_DEVICES];  // 이번 부팅에 저장된 외출을 되살렸는가
+static bool beaconWarned[MAX_DEVICES];  // 이번 미감지 동안 '비컨 멈춤 의심' 알림을 보냈는가
+static const uint32_t BEACON_STALE_SEC = 3600;  // SmartThings는 '집'인데 BLE가 이만큼 안 보이면 비컨 앱 멈춤 의심
+
+static uint32_t epochNowP() {
+  time_t t = time(nullptr);
+  return t > 1700000000 ? (uint32_t)t : 0;
+}
+
+static void savedKey(int slot, char k[4]) { snprintf(k, 4, "a%d", slot); }
+
+static void saveAway(int slot, const Rt& r) {
+  Saved s;
+  memcpy(s.irk4, Store::devices()[slot].irk, 4);
+  uint32_t ep = epochNowP();
+  s.awayEpoch = ep ? ep - (millis() - r.awaySinceMs) / 1000 : 0;
+  memcpy(s.recent, r.recent, sizeof(s.recent));
+  s.recentN = r.recentN;
+  s.recentIdx = r.recentIdx;
+  char k[4];
+  savedKey(slot, k);
+  Preferences p;
+  if (!p.begin(PNS, false)) return;
+  p.putBytes(k, &s, sizeof(s));
+  p.end();
+}
+
+static void clearAway(int slot) {
+  char k[4];
+  savedKey(slot, k);
+  Preferences p;
+  if (!p.begin(PNS, false)) return;
+  if (p.isKey(k)) p.remove(k);
+  p.end();
+}
 static bool hasPres(int slot) { return Store::devices()[slot].presId[0] != 0; }
 
 const char* stName(St s) {
@@ -54,8 +105,14 @@ static void setStV(int slot, St s, bool log, const char* fmt, va_list ap) {
     Net::presNewEpisode(slot);    // 이전 외출의 '외출' 횟수를 이어 세지 않도록
     presNextMs[slot] = millis();  // 미감지가 되면 바로 위치 조회
   }
+  bool wasAway = r.st == St::Away;
   r.st = s;
   r.stSinceMs = millis();
+  if (s == St::Away && !wasAway) saveAway(slot, r);
+  else if (s != St::Away && wasAway) {
+    clearAway(slot);
+    restored[slot] = false;
+  }
   if (log) Log::printf("[%s] %s", devName(slot), r.lastEvent);
 }
 
@@ -502,10 +559,19 @@ void onDet(const Ble::Det& d) {
       setStBle(slot, St::Home, "감지됨 (%d dBm)", d.rssi);
       break;
     case St::Unseen: handleReseen(slot, r, d, P); break;
-    case St::Away: handleArrival(slot, r, d, P); break;
+    case St::Away:
+      if (restored[slot] && d.ms < BOOT_SEEN_MS) {
+        // 재부팅 전 외출 상태를 되살렸는데 부팅하자마자 보임: 정전 중에 이미 들어와 있던 것으로 보고 열지 않는다
+        epStart(slot, r, d, true, "boot_home", false, false, awaySecAt(r, d.ms));
+        setSt(slot, St::Home, "재부팅 직후 감지 (%d dBm) — 이미 집에 있던 것으로 보고 열지 않음", d.rssi);
+        break;
+      }
+      handleArrival(slot, r, d, P);
+      break;
     case St::Home: break;
   }
   r.lastSeenMs = d.ms;
+  beaconWarned[slot] = false;
   // 재실 중 본 주소만 기록 (외출 중 약하게 잡힌 새 주소는 기록하지 않음)
   if (r.st == St::Home) rememberAddr(r, d.addr);
 }
@@ -589,20 +655,46 @@ void tick() {
     }
     if (E[slot].on && now - E[slot].confirmMs >= ARR_TAIL_SEC * 1000UL) epFinish(slot, now);
     if (r.st == St::Unseen) confirmAway(slot, r, P, now);
+    // 비컨 멈춤 의심: SmartThings는 1시간 넘게 '집'인데 BLE가 1시간 넘게 안 보임 (앱이 죽었거나 블루투스 꺼짐).
+    // 이 상태로 외출했다 오면 문이 안 열리므로 미리 알린다
+    if (!beaconWarned[slot] && hasPres(slot) && (r.st == St::Unseen || r.st == St::Away)) {
+      Net::Pres p = Net::pres(slot);
+      uint32_t ep = epochNowP();
+      uint32_t ref = r.lastSeenMs ? r.lastSeenMs : r.stSinceMs;
+      if (p.val == 1 && p.since && ep && ep - p.since > BEACON_STALE_SEC && p.okMs && now - p.okMs < 600000UL &&
+          now - ref > BEACON_STALE_SEC * 1000UL) {
+        beaconWarned[slot] = true;
+        Log::printf("[%s] SmartThings는 '집'인데 BLE가 1시간 넘게 안 보임 — 비컨 앱 확인 필요", devName(slot));
+        JsonDocument tr;
+        tr["ev"] = "beacon_stale";
+        tr["who"] = devName(slot);
+        tr["slot"] = slot;
+        Trace::add(tr, true);
+        char m[200];
+        snprintf(m, sizeof(m), "%s 비컨이 1시간째 안 잡힘 (SmartThings는 '집'). 앱·블루투스 확인 필요 — 이대로면 귀가해도 안 열림", devName(slot));
+        Net::notify(m);
+      }
+    }
     if (r.st == St::Away) anyAway = true;
     presPoll(slot, r, now);
   }
   Net::setAnyAway(anyAway);
 }
 
-void resetSlot(int slot) {
-  if (slot < 0 || slot >= MAX_DEVICES) return;
+static void resetRt(int slot) {
   R[slot] = Rt();
   R[slot].stSinceMs = millis();
   E[slot].on = false;
   delayOn[slot] = false;
   presNextMs[slot] = 0;
+  restored[slot] = false;
   Net::presReset(slot);
+}
+
+void resetSlot(int slot) {
+  if (slot < 0 || slot >= MAX_DEVICES) return;
+  resetRt(slot);
+  clearAway(slot);  // 등록·변경·삭제: 저장된 외출도 버린다
 }
 
 bool forceState(int slot, bool away) {
@@ -621,7 +713,47 @@ bool forceState(int slot, bool away) {
 const Rt& rt(int slot) { return R[slot]; }
 
 void begin() {
-  for (int i = 0; i < MAX_DEVICES; i++) resetSlot(i);
+  Preferences p;
+  bool ok = p.begin(PNS, false);
+  for (int i = 0; i < MAX_DEVICES; i++) {
+    resetRt(i);
+    if (!ok) continue;
+    char k[4];
+    savedKey(i, k);
+    if (!p.isKey(k)) continue;
+    Saved s;
+    const Device& dv = Store::devices()[i];
+    if (p.getBytes(k, &s, sizeof(s)) != sizeof(s) || s.ver != 1 || !dv.used || !dv.enabled ||
+        memcmp(s.irk4, dv.irk, 4) != 0) {
+      p.remove(k);  // 다른 폰이거나 형식이 다름
+      continue;
+    }
+    Rt& r = R[i];
+    const Params& P = Store::params();
+    // 외출 시작 시각: 소프트 재부팅이면 RTC 시계가 살아 있어 정확히, 정전이면 모르므로 '최소 외출 시간은 넘김'으로 둔다
+    uint32_t ep = epochNowP();
+    uint32_t awaySec = P.minAwaySec + 1;
+    if (ep && s.awayEpoch && ep > s.awayEpoch) awaySec = max<uint32_t>(awaySec, ep - s.awayEpoch);
+    if (awaySec > 20 * 86400) awaySec = 20 * 86400;  // millis 차이(int32) 범위 안으로
+    r.st = St::Away;
+    r.stSinceMs = millis();
+    r.awaySinceMs = millis() - awaySec * 1000UL;
+    r.awayExact = false;
+    memcpy(r.recent, s.recent, sizeof(r.recent));
+    r.recentN = s.recentN > 16 ? 16 : s.recentN;
+    r.recentIdx = s.recentIdx % 16;
+    snprintf(r.lastEvent, sizeof(r.lastEvent), "재부팅 전 외출 상태 복원 (외출 %lu분째)", (unsigned long)(awaySec / 60));
+    restored[i] = true;
+    Log::printf("[%s] %s", dv.name, r.lastEvent);
+    JsonDocument d;
+    d["ev"] = "away";
+    d["who"] = dv.name;
+    d["slot"] = i;
+    d["how"] = "restore";
+    d["afterSec"] = awaySec;
+    Trace::add(d);
+  }
+  if (ok) p.end();
 }
 
 }  // namespace Presence

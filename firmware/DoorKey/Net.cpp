@@ -30,7 +30,8 @@ static QueueHandle_t q = nullptr;
 static SemaphoreHandle_t sMtx = nullptr;
 static Status S;
 static volatile bool anyAway = false;
-static volatile uint32_t loopAliveMs = 0;  // loop 태스크(BLE 판정·웹)가 마지막으로 돈 시각
+static volatile uint32_t loopAliveMs = 0;
+static volatile uint32_t netAliveMs = 0;  // net 태스크가 마지막으로 돈 시각  // loop 태스크(BLE 판정·웹)가 마지막으로 돈 시각
 
 static NetworkClientSecure* api = nullptr;  // SmartThings 전용, 연결을 재사용한다
 
@@ -85,6 +86,7 @@ static void setError(const String& e) {
 // SmartThings API 호출. 유지 중인 TLS 연결이 있으면 그대로 쓴다.
 static int apiRequest(const char* method, const String& path, const String& body, const char* ctype,
                       const String& auth, String& resp, bool retry = true) {
+  uint32_t t0 = millis();
   HTTPClient http;
   http.setReuse(true);
   http.setConnectTimeout(5000);
@@ -100,8 +102,9 @@ static int apiRequest(const char* method, const String& path, const String& body
     resp = HTTPClient::errorToString(code);
   }
   http.end();
-  if (code <= 0 && retry) {
-    // 서버가 유휴 연결을 닫은 경우 → 새로 연결해서 한 번 더
+  if (code <= 0 && retry && millis() - t0 < 3000) {
+    // 서버가 유휴 연결을 닫은 경우(바로 실패) → 새로 연결해서 한 번 더.
+    // 연결·응답 타임아웃으로 오래 걸린 실패는 다시 해도 같은 만큼 늦어지므로 하지 않는다
     api->stop();
     return apiRequest(method, path, body, ctype, auth, resp, false);
   }
@@ -324,6 +327,13 @@ static void doUnlock(const Job& j) {
     if (code == 401 && refreshTokens("401 응답")) {
       t = Store::getTokens();
       code = apiRequest("POST", path, body, "application/json", "Bearer " + t.access, resp);
+    }
+    // 일시 오류(5xx·429·전송 실패)는 첫 시도가 4초 안에 끝났을 때만 한 번 더 (오래 걸린 실패를 되풀이하지 않게)
+    bool transient = code <= 0 || code == 429 || code >= 500;
+    if (transient && millis() - t0 < 4000) {
+      Log::printf("문 열기 HTTP %d — 다시 시도", code);
+      vTaskDelay(pdMS_TO_TICKS(500));
+      code = apiRequest("POST", path, body, "application/json", "Bearer " + t.access, resp, false);
     }
   }
   uint32_t httpMs = millis() - t0;
@@ -854,6 +864,7 @@ static void task(void*) {
     S.expiresAt = t.expiresAt;
   }
   for (;;) {
+    netAliveMs = millis();
     Job j;
     if (xQueueReceive(q, &j, pdMS_TO_TICKS(500)) == pdTRUE) {
       if (WiFi.isConnected()) {
@@ -932,6 +943,7 @@ void notify(const char* msg, const char* click) {
   j.type = JobType::Notify;
   strlcpy(j.link, click ? click : "", sizeof(j.link));
   strlcpy(j.text, msg, sizeof(j.text));
+  Log::utf8Fix(j.text);  // 잘린 한글 글자 정리
   push(j);
 }
 
@@ -1029,6 +1041,8 @@ Pres pres(int slot) {
 void setAnyAway(bool v) { anyAway = v; }
 
 void loopAlive() { loopAliveMs = millis(); }
+uint32_t taskAliveMs() { return netAliveMs; }
+bool isAnyAway() { return anyAway; }
 
 Status status() {
   SLock l;
