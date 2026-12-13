@@ -14,10 +14,12 @@ struct Params {
   uint16_t minAwaySec = 300;     // 최소 외출 시간 (짧은 외출은 자동 열기 안 함)
   bool requireNewAddr = true;    // 재생 공격 방지: 귀가 시 외출 전과 다른 BLE 주소 요구
   uint16_t cooldownSec = 30;     // 문 열기 요청 간 최소 간격
+  uint8_t unlockDelaySec = 0;    // 귀가 확정 뒤 문 열기까지 기다리는 시간 (엘리베이터에서 현관까지 걷는 시간)
   uint8_t activeFrom = 0;        // 자동 열기 허용 시간대 (시, 0~23)
   uint8_t activeTo = 24;         // (시, 1~24). 0~24 이면 항상
   bool keepWarm = true;          // 외출 중 SmartThings TLS 연결 미리 유지
   bool presFallback = false;     // SmartThings 위치 조회가 안 될 때 BLE 이탈 신호만으로 외출 판단 (기본: 외출로 안 바꿈)
+  bool labelAsk = true;          // 귀가할 때마다 '일찍/정상/늦음' 버튼이 달린 알림 (명령 토픽이 있어야 버튼이 동작)
 };
 
 struct Device {
@@ -78,6 +80,9 @@ void setHbUrl(const String& u);
 
 String cmdUrl();  // ntfy 명령 토픽 URL (비우면 끔)
 void setCmdUrl(const String& u);
+String traceUrl();  // 귀가 기록 업로드 URL (Google Apps Script 웹 앱, 비우면 기기에만 저장)
+void setTraceUrl(const String& u);
+
 String cmdSince();  // 마지막으로 처리한 메시지 ID
 void setCmdSince(const String& id);
 
