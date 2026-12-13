@@ -2,13 +2,26 @@ package net.pyeong.doorkeybeacon
 
 import android.bluetooth.le.AdvertisingSetParameters
 import android.content.Context
+import android.content.SharedPreferences
 import android.os.ParcelUuid
+import android.os.UserManager
 
 object Prefs {
     // ESP 펌웨어 config.h 의 APP_BEACON_UUID 와 같아야 한다 (진단 표시용)
     val SERVICE_UUID: ParcelUuid = ParcelUuid.fromString("6d0f5a1e-3c4b-4e8a-9b2f-7a1c0d4e5f60")
 
-    private fun sp(c: Context) = c.getSharedPreferences("beacon", Context.MODE_PRIVATE)
+    @Volatile private var migrated = false
+
+    // 기기 보호 저장소: 폰이 재시작된 뒤 잠금 해제 전에도 읽혀야 부팅 직후 광고를 시작할 수 있다.
+    // 예전 버전이 쓰던 일반 저장소 값은 잠금이 풀려 있을 때 한 번 옮긴다
+    private fun sp(c: Context): SharedPreferences {
+        val dp = c.createDeviceProtectedStorageContext()
+        if (!migrated && c.getSystemService(UserManager::class.java)?.isUserUnlocked == true) {
+            dp.moveSharedPreferencesFrom(c, "beacon")
+            migrated = true
+        }
+        return dp.getSharedPreferences("beacon", Context.MODE_PRIVATE)
+    }
 
     fun enabled(c: Context) = sp(c).getBoolean("enabled", false)
     fun setEnabled(c: Context, v: Boolean) = sp(c).edit().putBoolean("enabled", v).apply()

@@ -83,6 +83,9 @@ void presNewEpisode(int slot);  // 미감지가 새로 시작될 때: 연속 '�
 Pres pres(int slot);
 
 void setAnyAway(bool v);
+void loopAlive();
+uint32_t taskAliveMs();  // net 태스크가 마지막으로 큐를 확인한 시각 (millis)
+bool isAnyAway();  // loop 태스크가 돌 때마다 부른다. 1분 넘게 안 불리면 heartbeat를 보내지 않는다 (멈춤을 알리게)
 Status status();
 
 }  // namespace Net

@@ -11,14 +11,17 @@
 #include <mbedtls/base64.h>
 #include "config.h"
 #include "Log.h"
+#include "Ble.h"
 #include "Net.h"
 #include "OtaKey.h"
 
 namespace Ota {
 
 static const char* NS = "doorota";  // Store와 별도 NVS 영역 (설정 초기화로 지워지지 않음)
-static const uint32_t VERIFY_OK_MS = 90000;        // Wi-Fi 연결 상태로 이만큼 지나면 정상
-static const uint32_t VERIFY_TIMEOUT_MS = 300000;  // 이 안에 정상 확인 못 하면 롤백
+// 정상 확인: 이만큼 지났을 때 Wi-Fi 연결 + BLE 광고 수신 + net 태스크 응답이 모두 되어야 한다.
+// (Wi-Fi만 보면 BLE가 망가진 펌웨어도 통과하고, 몇 분 뒤 반복해서 죽는 펌웨어도 못 거른다)
+static const uint32_t VERIFY_OK_MS = 600000;        // 10분
+static const uint32_t VERIFY_TIMEOUT_MS = 1200000;  // 20분 안에 정상 확인 못 하면 롤백
 static const uint8_t MAX_BOOTS = 3;                // 확인 전 재부팅 허용 횟수
 
 static portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
@@ -96,6 +99,7 @@ static bool verifySig(const String& msg, const String& sigB64) {
 static int httpGet(const char* url, String& out, int maxLen) {
   NetworkClientSecure c;
   c.setInsecure();
+  c.setHandshakeTimeout(10);  // 기본 120초
   HTTPClient h;
   h.setFollowRedirects(HTTPC_FORCE_FOLLOW_REDIRECTS);
   h.setConnectTimeout(8000);
@@ -178,6 +182,7 @@ void install() {
 
   NetworkClientSecure c;
   c.setInsecure();
+  c.setHandshakeTimeout(10);  // 기본 120초
   HTTPClient h;
   h.setFollowRedirects(HTTPC_FORCE_FOLLOW_REDIRECTS);
   h.setConnectTimeout(8000);
@@ -330,7 +335,9 @@ void loop() {
   }
   if (!I.verifying) return;
   uint32_t up = millis();
-  if (WiFi.isConnected() && up >= VERIFY_OK_MS) {
+  bool bleOk = Ble::stats().advTotal > 0;
+  bool netOk = up - Net::taskAliveMs() < 10000;
+  if (WiFi.isConnected() && bleOk && netOk && up >= VERIFY_OK_MS) {
     Preferences p;
     p.begin(NS, false);
     p.putBool("pend", false);
@@ -338,7 +345,7 @@ void loop() {
     I.verifying = false;
     Log::printf("새 펌웨어 %s 정상 확인", FW_VERSION);  // 정상이면 알림 없음 (되돌렸을 때만 알림)
   } else if (up >= VERIFY_TIMEOUT_MS) {
-    rollback("Wi-Fi 연결 실패");
+    rollback(!WiFi.isConnected() ? "Wi-Fi 연결 실패" : !bleOk ? "BLE 수신 없음" : "네트워크 작업 멈춤");
   }
 }
 

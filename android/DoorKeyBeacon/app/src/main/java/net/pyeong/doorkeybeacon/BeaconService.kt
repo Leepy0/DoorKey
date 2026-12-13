@@ -45,6 +45,7 @@ class BeaconService : Service() {
         private const val ACTION_TICK = "tick"
         private const val HEALTH_MS = 10 * 60 * 1000L
         private const val RETRY_MS = 30 * 1000L
+        private const val REFRESH_MS = 60 * 60 * 1000L  // 광고가 조용히 멈춘 것을 알 방법이 없어 1시간마다 다시 시작
 
         @Volatile var running = false; private set
         @Volatile var advertising = false; private set
@@ -153,7 +154,8 @@ class BeaconService : Service() {
     // 주기 점검: 광고가 조용히 멈춰 있으면 다시 시작
     private val health = object : Runnable {
         override fun run() {
-            if (!advertising) {
+            val stale = advertising && since > 0 && System.currentTimeMillis() - since > REFRESH_MS
+            if (!advertising || stale) {
                 stopAdvertising()
                 startAdvertising()
             }

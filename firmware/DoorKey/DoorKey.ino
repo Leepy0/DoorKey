@@ -16,6 +16,7 @@
 #include <ESPmDNS.h>
 #include <ArduinoOTA.h>
 #include <time.h>
+#include <esp_heap_caps.h>
 #include "config.h"
 #include "Ble.h"
 #include "Led.h"
@@ -162,10 +163,43 @@ static void wifiLoop() {
   }
 }
 
+// 메모리 조각화 감시: 내부 RAM의 가장 큰 빈 블록이 작게 5분 이어지면, 외출 중인 사람이 없을 때 재부팅한다.
+// (외출 상태는 저장돼 있어 재부팅해도 되살아난다). FATFS 재포맷도 여기서 한 번 알린다
+static void healthLoop() {
+  static uint32_t next = 60000, lowN = 0;
+  static bool fmtNotified = false;
+  if ((int32_t)(millis() - next) < 0) return;
+  next = millis() + 60000;
+  if (!fmtNotified && Trace::formatted() && WiFi.isConnected()) {
+    fmtNotified = true;
+    Log::printf("기록 저장소(FATFS)를 새로 포맷함 — 기기에 남아 있던 기록은 사라짐");
+    Net::notify("DoorKey 기록 저장소를 새로 만들었습니다 (처음 설치가 아니면 정전 등으로 깨진 것 — 올리지 못한 기록은 사라짐)");
+  }
+  size_t big = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  if (big >= 10000) {
+    lowN = 0;
+    return;
+  }
+  lowN++;
+  if (lowN == 1) Log::printf("내부 메모리 부족 — 가장 큰 빈 블록 %u바이트", (unsigned)big);
+  if (lowN >= 5 && !Net::isAnyAway()) {
+    Log::printf("메모리 부족이 5분째 이어져 재부팅");
+    JsonDocument d;
+    d["ev"] = "heap_reboot";
+    d["big"] = (uint32_t)big;
+    d["free"] = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    Trace::add(d);
+    delay(1500);  // 기록 태스크가 쓸 시간
+    ESP.restart();
+  }
+}
+
 void setup() {
   Serial.begin(115200);
   delay(300);
   Log::begin();
+  // 롤백 확인을 가장 먼저: 새 펌웨어가 FATFS 마운트 등 아래 초기화에서 죽어도 부팅 횟수가 세져 되돌릴 수 있게
+  Ota::bootCheck();  // 업데이트 직후 반복 재부팅이면 여기서 이전 버전으로 되돌린다
   Trace::begin();  // 내장 FATFS에 귀가 기록 (Log도 여기로 복사된다)
   Log::printf("DoorKey %s 부팅", FW_VERSION);
   {
@@ -175,7 +209,6 @@ void setup() {
     d["reset"] = (int)esp_reset_reason();
     Trace::add(d);
   }
-  Ota::bootCheck();  // 업데이트 직후 반복 재부팅이면 여기서 이전 버전으로 되돌린다
   Led::set(20, 20, 20, 1000);
 
   Store::begin();
@@ -196,6 +229,7 @@ void setup() {
 }
 
 void loop() {
+  Net::loopAlive();
   Web::loop();
   ArduinoOTA.handle();
   Ble::loop();
@@ -205,6 +239,7 @@ void loop() {
   Presence::tick();
 
   wifiLoop();
+  healthLoop();
   Ota::loop();
   Ble::EnrollInfo ei = Ble::enrollInfo();
   Led::loop(ei.st == Ble::EnrollState::Waiting || ei.st == Ble::EnrollState::Connected);
