@@ -220,6 +220,7 @@ static long parseHave(const String& body, bool& need) {
 static int postChunk(const String& url, const uint8_t* data, size_t len, String& resp) {
   NetworkClientSecure sc;
   sc.setInsecure();
+  sc.setHandshakeTimeout(10);  // 기본 120초
   HTTPClient http;
   http.setConnectTimeout(8000);
   http.setTimeout(15000);
@@ -235,6 +236,7 @@ static int postChunk(const String& url, const uint8_t* data, size_t len, String&
   if ((code == 302 || code == 303) && loc.length()) {
     NetworkClientSecure sc2;
     sc2.setInsecure();
+    sc2.setHandshakeTimeout(10);
     HTTPClient g;
     g.setConnectTimeout(8000);
     g.setTimeout(15000);
@@ -284,7 +286,16 @@ static void doUpload() {
       calls++;
       bool need;
       long have = code == 200 ? parseHave(resp, need) : -1;
-      if (have < 0 || have > (long)r.size) {
+      if (have > (long)r.size) {
+        // 서버가 이 파일보다 더 많이 가짐: 기기 쪽 파일이 새로 만들어진 경우(FATFS 재포맷, 시간 미동기 00000000 파일 등).
+        // 실패로 두면 이 파일에서 매번 멈춰 뒤 날짜까지 영영 못 올리므로, 이 파일은 다 올린 것으로 치고 넘어간다
+        Serial.printf("[trace] %s 서버(%ld)가 기기(%lu)보다 큼 — 건너뜀\n", r.day.c_str(), have, (unsigned long)r.size);
+        r.off = r.size;
+        FsLock l;
+        writeOff(r.day, r.off);
+        break;
+      }
+      if (have < 0) {
         fail = true;
         msg = code == 200 ? "응답 형식 오류: " + resp.substring(0, 30) : "HTTP " + String(code);
         break;

@@ -30,6 +30,7 @@ static QueueHandle_t q = nullptr;
 static SemaphoreHandle_t sMtx = nullptr;
 static Status S;
 static volatile bool anyAway = false;
+static volatile uint32_t loopAliveMs = 0;  // loop 태스크(BLE 판정·웹)가 마지막으로 돈 시각
 
 static NetworkClientSecure* api = nullptr;  // SmartThings 전용, 연결을 재사용한다
 
@@ -490,6 +491,7 @@ static void sendNotify(const char* msg, const char* click) {
   bool began;
   if (url.startsWith("https://")) {
     sc.setInsecure();  // 인증서 검증 생략 (CA 번들은 코어 버전별 API 차이·IRAM 부담)
+    sc.setHandshakeTimeout(8);  // 기본 120초 — 멈추면 그동안 문 열기가 큐에서 기다린다
     began = http.begin(sc, url);
   } else {
     began = http.begin(plain, url);
@@ -549,6 +551,7 @@ static void sendNotifyLabel(const char* msg, const char* ep, bool opened) {
   bool began;
   if (server.startsWith("https://")) {
     sc.setInsecure();
+    sc.setHandshakeTimeout(8);
     began = http.begin(sc, server);
   } else {
     began = http.begin(plain, server);
@@ -568,6 +571,14 @@ static uint32_t nextHbMs = 0;
 static void sendHeartbeat() {
   String url = Store::hbUrl();
   if (url.isEmpty()) return;
+  // net 태스크만 살아 있고 loop(BLE 판정)가 멈췄는데 heartbeat가 계속 나가면 고장을 모른다
+  static bool stuckLogged = false;
+  if (millis() - loopAliveMs > 60000) {
+    if (!stuckLogged) Log::printf("loop 멈춤 감지 (%lu초) — heartbeat 보내지 않음", (unsigned long)((millis() - loopAliveMs) / 1000));
+    stuckLogged = true;
+    return;
+  }
+  stuckLogged = false;
   HTTPClient http;
   http.setConnectTimeout(5000);
   http.setTimeout(6000);
@@ -576,6 +587,7 @@ static void sendHeartbeat() {
   bool began;
   if (url.startsWith("https://")) {
     sc.setInsecure();
+    sc.setHandshakeTimeout(8);
     began = http.begin(sc, url);
   } else {
     began = http.begin(plain, url);
@@ -684,6 +696,7 @@ static void pollCmd() {
   bool began;
   if (url.startsWith("https://")) {
     sc.setInsecure();
+    sc.setHandshakeTimeout(8);
     began = http.begin(sc, url);
   } else {
     began = http.begin(plain, url);
@@ -847,6 +860,22 @@ static void task(void*) {
         handle(j);
       } else if (j.type == JobType::Presence) {
         presBusy[j.slot] = false;  // 주기 조회라 조용히 건너뜀
+      } else if (j.type == JobType::Unlock) {
+        // 귀가 순간 Wi-Fi가 잠깐 끊겨 있으면 버리지 말고 최대 20초 재접속을 기다린다
+        uint32_t w0 = millis();
+        while (!WiFi.isConnected() && millis() - w0 < 20000) vTaskDelay(pdMS_TO_TICKS(250));
+        if (WiFi.isConnected()) {
+          Log::printf("Wi-Fi 재접속 %lums 기다린 뒤 문 열기", (unsigned long)(millis() - w0));
+          handle(j);
+        } else {
+          Log::printf("Wi-Fi 끊김 — [%s] 문 열기 못 함", j.who);
+          JsonDocument tr;
+          tr["ev"] = "unlock";
+          tr["who"] = j.who;
+          tr["code"] = -200;  // Wi-Fi 없음
+          tr["total"] = millis() - j.detectMs;
+          Trace::add(tr, true);
+        }
       } else {
         Log::printf("Wi-Fi 끊김 — 네트워크 작업 %d 건너뜀", (int)j.type);
       }
@@ -998,6 +1027,8 @@ Pres pres(int slot) {
 }
 
 void setAnyAway(bool v) { anyAway = v; }
+
+void loopAlive() { loopAliveMs = millis(); }
 
 Status status() {
   SLock l;

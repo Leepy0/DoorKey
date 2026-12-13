@@ -85,6 +85,13 @@ static void secAdvance(Rt& r, uint32_t s) {
     r.secHead = s;
     return;
   }
+  if (s < r.secHead && r.secHead - s > 600) {
+    // millis()가 49.7일마다 0으로 돌아간다. 그대로 두면 이후 버퍼가 멈춰 사라지기 직전 RSSI가 늘 -127이 되고
+    // (위치 기기 없는 폰은 외출 확정이 안 돼 문이 안 열림) 재부팅 전까지 이어진다
+    memset(r.sec, 0x81, sizeof(r.sec));
+    r.secHead = s;
+    return;
+  }
   if (s <= r.secHead) return;
   uint32_t n = s - r.secHead;
   if (n > 300) n = 300;

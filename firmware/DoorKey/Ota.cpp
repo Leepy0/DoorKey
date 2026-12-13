@@ -96,6 +96,7 @@ static bool verifySig(const String& msg, const String& sigB64) {
 static int httpGet(const char* url, String& out, int maxLen) {
   NetworkClientSecure c;
   c.setInsecure();
+  c.setHandshakeTimeout(10);  // 기본 120초
   HTTPClient h;
   h.setFollowRedirects(HTTPC_FORCE_FOLLOW_REDIRECTS);
   h.setConnectTimeout(8000);
@@ -178,6 +179,7 @@ void install() {
 
   NetworkClientSecure c;
   c.setInsecure();
+  c.setHandshakeTimeout(10);  // 기본 120초
   HTTPClient h;
   h.setFollowRedirects(HTTPC_FORCE_FOLLOW_REDIRECTS);
   h.setConnectTimeout(8000);

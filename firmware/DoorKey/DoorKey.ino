@@ -166,6 +166,8 @@ void setup() {
   Serial.begin(115200);
   delay(300);
   Log::begin();
+  // 롤백 확인을 가장 먼저: 새 펌웨어가 FATFS 마운트 등 아래 초기화에서 죽어도 부팅 횟수가 세져 되돌릴 수 있게
+  Ota::bootCheck();  // 업데이트 직후 반복 재부팅이면 여기서 이전 버전으로 되돌린다
   Trace::begin();  // 내장 FATFS에 귀가 기록 (Log도 여기로 복사된다)
   Log::printf("DoorKey %s 부팅", FW_VERSION);
   {
@@ -175,7 +177,6 @@ void setup() {
     d["reset"] = (int)esp_reset_reason();
     Trace::add(d);
   }
-  Ota::bootCheck();  // 업데이트 직후 반복 재부팅이면 여기서 이전 버전으로 되돌린다
   Led::set(20, 20, 20, 1000);
 
   Store::begin();
@@ -196,6 +197,7 @@ void setup() {
 }
 
 void loop() {
+  Net::loopAlive();
   Web::loop();
   ArduinoOTA.handle();
   Ble::loop();
