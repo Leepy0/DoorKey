@@ -27,7 +27,17 @@ static bool uploadAuthOk = false;
 // BLE 광고 수신 속도 계산
 static uint32_t rateLastMs = 0, rateLastCnt = 0, rate = 0;
 
+// 다른 사이트가 브라우저에 남은 로그인 정보로 몰래 POST하는 것(CSRF) 막기.
+// 웹 UI는 모든 POST에 이 헤더를 붙인다. 다른 사이트는 이 헤더를 붙이려면 사전 확인(CORS)을 거쳐야 하는데
+// ESP가 응답하지 않으므로 보낼 수 없다.
+static const char CSRF_HEADER[] = "X-DoorKey";
+static bool csrfOk() { return server.method() == HTTP_GET || server.hasHeader(CSRF_HEADER); }
+
 static bool auth() {
+  if (!csrfOk()) {
+    server.send(403, "application/json", "{\"ok\":false,\"err\":\"웹 UI를 새로고침하세요 (요청 헤더 없음)\"}");
+    return false;
+  }
   if (server.authenticate(ADMIN_USER, adminPass.c_str())) return true;
   server.requestAuthentication(BASIC_AUTH, "DoorKey");
   return false;
@@ -538,7 +548,7 @@ static void hUpdateDone() {
 static void hUpdateUpload() {
   HTTPUpload& up = server.upload();
   if (up.status == UPLOAD_FILE_START) {
-    uploadAuthOk = server.authenticate(ADMIN_USER, adminPass.c_str());
+    uploadAuthOk = server.hasHeader(CSRF_HEADER) && server.authenticate(ADMIN_USER, adminPass.c_str());
     if (!uploadAuthOk) return;
     Log::printf("펌웨어 업로드 시작: %s", up.filename.c_str());
     if (!Update.begin(UPDATE_SIZE_UNKNOWN)) Log::printf("업데이트 시작 실패: %s", Update.errorString());
@@ -555,6 +565,8 @@ static void hUpdateUpload() {
 
 void begin() {
   adminPass = Store::adminPass();
+  const char* hdrs[] = {CSRF_HEADER};
+  server.collectHeaders(hdrs, 1);
 
   server.on("/", HTTP_GET, [] {
     if (!auth()) return;

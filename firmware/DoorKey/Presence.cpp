@@ -195,6 +195,12 @@ struct Ep {
   uint32_t confirmMs = 0, firstMs = 0, aboveMs = 0, awaySec = 0;
   int8_t firstRssi = -127, confirmRssi = -127;
   uint16_t detN = 0;
+  // 판정 순간의 SmartThings 위치 (위치 기기 ID가 있는 폰만). 귀가 때 '외출'이 얼마나 늦게 '집'으로 바뀌는지,
+  // 집 안에서 '외출'로 잘못 나오는지 보려는 것 (재생 공격 대책·오열림 원인 판단용)
+  bool stHas = false;
+  int8_t stVal = -1;
+  uint32_t stSince = 0;
+  int32_t stOkAgo = -1;     // 마지막 조회 성공이 판정 몇 초 전인가 (-1 = 없음)
 };
 static Ep E[MAX_DEVICES];
 
@@ -278,6 +284,13 @@ static void epStart(int slot, Rt& r, const Ble::Det& d, bool fromAway, const cha
   e.aboveMs = r.arrAboveMs;
   e.detN = r.arrDetN;
   e.awaySec = awaySec;
+  if (hasPres(slot)) {
+    Net::Pres p = Net::pres(slot);
+    e.stHas = true;
+    e.stVal = p.val;
+    e.stSince = p.since;
+    e.stOkAgo = p.okMs ? (int32_t)(d.ms - p.okMs) / 1000 : -1;
+  }
 }
 
 static void epFinish(int slot, uint32_t now) {
@@ -302,6 +315,12 @@ static void epFinish(int slot, uint32_t now) {
   if (e.aboveMs) d["aboveDt"] = (int32_t)(e.aboveMs - e.confirmMs);
   d["detN"] = e.detN;
   d["rssi"] = e.confirmRssi;
+  if (e.stHas) {
+    JsonObject st = d["st"].to<JsonObject>();
+    st["val"] = e.stVal;  // -1 모름, 0 외출, 1 집
+    st["since"] = e.stSince;
+    st["okAgo"] = e.stOkAgo;
+  }
   JsonObject p = d["params"].to<JsonObject>();
   p["arrive"] = P.arriveRssi;
   p["confirm"] = P.confirmCount;

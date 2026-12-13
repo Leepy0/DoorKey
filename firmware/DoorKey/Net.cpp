@@ -651,6 +651,12 @@ static void runCmd(const String& msg) {
     sendNotify(m);
     setCmdLast("check");
   } else if (c == "reboot") {
+    // 토픽 이름만 알면 누구나 보낼 수 있으므로, 반복 재부팅으로 판정 상태를 계속 초기화하지 못하게 막는다
+    if (millis() < 10 * 60 * 1000UL) {
+      sendNotify("DoorKey 재부팅 거부 — 켜진 지 10분이 안 됨");
+      setCmdLast("reboot → 거부 (가동 10분 미만)");
+      return;
+    }
     sendNotify("DoorKey 재부팅");
     setCmdLast("reboot");
     delay(500);

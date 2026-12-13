@@ -256,7 +256,7 @@ function ago(s){if(s<0||s==null)return"—";if(s<60)return s+"초 전";if(s<3600
 function dur(s){if(s<60)return s+"초";if(s<3600)return Math.floor(s/60)+"분";return Math.floor(s/3600)+"시간 "+Math.floor(s%3600/60)+"분"}
 // 요청마다 시간 제한 (ESP가 꺼져 있을 때 요청이 쌓이지 않게)
 async function api(url,body,ms=4000){const ac=new AbortController(),tm=setTimeout(()=>ac.abort(),ms);
- const o=body===undefined?{signal:ac.signal}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body),signal:ac.signal};
+ const o=body===undefined?{signal:ac.signal}:{method:"POST",headers:{"Content-Type":"application/json","X-DoorKey":"1"},body:JSON.stringify(body),signal:ac.signal};
  try{const r=await fetch(url,o);let j={};try{j=await r.json()}catch(e){}if(!r.ok||j.ok===false){throw new Error(j.err||("HTTP "+r.status))}return j}finally{clearTimeout(tm)}}
 function errText(e){if(e.name==="AbortError")return"응답 없음 — DoorKey 전원과 Wi-Fi를 확인하세요";if(e instanceof TypeError)return"DoorKey에 연결할 수 없음 — 같은 Wi-Fi인지 확인하세요";return"실패: "+e.message}
 // 누르는 즉시 버튼을 잠그고 진행 표시. hold(ms)만큼 완료 후에도 잠가 연타 방지
@@ -412,7 +412,7 @@ async function doImport(btn){const f=$("impFile").files[0];if(!f)return toast("�
 function doOta(btn){const f=$("fwFile").files[0];if(!f)return toast("_ota.bin 파일을 먼저 고르세요");btn.disabled=true;btn.classList.add("busy");const fd=new FormData();fd.append("fw",f);const x=new XMLHttpRequest();
  const done=m=>{$("otaMsg").textContent=m;btn.disabled=false;btn.classList.remove("busy")};
  x.upload.onprogress=e=>{$("otaMsg").textContent="업로드 "+Math.round(e.loaded/e.total*100)+"%"};
- x.onload=()=>done(x.status==200&&x.responseText.includes("true")?"완료 — 재부팅합니다":"실패: "+x.responseText);x.onerror=()=>done("업로드 실패 — 연결이 끊겼습니다");x.open("POST","/update");x.send(fd)}
+ x.onload=()=>done(x.status==200&&x.responseText.includes("true")?"완료 — 재부팅합니다":"실패: "+x.responseText);x.onerror=()=>done("업로드 실패 — 연결이 끊겼습니다");x.open("POST","/update");x.setRequestHeader("X-DoorKey","1");x.send(fd)}
 async function doUpd(btn){const u=S.upd;if(await ask({title:`v${u.latest} 설치`,msg:`다운로드와 설치에 1분 정도 걸리고 끝나면 재부팅합니다. 그동안 귀가 감지와 문 열기가 멈춥니다. 새 버전이 정상 동작하지 않으면 자동으로 이전 버전(v${S.fw})으로 돌아갑니다.`+(u.notes?` 변경 내용: ${u.notes}`:""),ok:`v${u.latest} 설치`,danger:false}))post("/api/upd/install",{},btn)}
 async function doReboot(btn){if(await ask({title:"재부팅",msg:"약 20초 동안 귀가 감지와 웹 화면이 멈춥니다.",ok:"재부팅",danger:false}))post("/api/reboot",{},btn)}
 async function doFactory(btn){if(await ask({title:"설정 초기화",msg:"등록된 폰, SmartThings 인증·앱 정보, 판정 설정, 알림 URL, 관리자 비밀번호, Wi-Fi가 모두 지워지고 재부팅합니다. 되돌릴 수 없습니다.",ok:"모두 지우고 초기화",type:"초기화"}))post("/api/factory",{},btn)}
