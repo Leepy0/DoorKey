@@ -153,16 +153,21 @@ class ScanCB : public NimBLEScanCallbacks {
       stRpa++;
       slot = lookup(v);
     }
+    bool isApp = d->isAdvertisingService(appUuid);
+    int8_t tag = slot >= 0 ? checkTag(slot, d) : TAG_NONE;
     // 갤럭시 앱 비컨 진단 (해석 성공 여부 확인용)
-    if (d->isAdvertisingService(appUuid)) {
+    if (isApp) {
       appMs = millis();
       appRssi = d->getRSSI();
       appSlot = (int8_t)slot;
+      appTag = tag;
     }
     if (slot < 0) return;
 
-    Det e;
+    Det e{};
     e.slot = (uint8_t)slot;
+    e.tag = tag;
+    e.app = isApp;
     e.rssi = d->getRSSI();
     memcpy(e.addr, v, 6);
     e.ms = millis();
