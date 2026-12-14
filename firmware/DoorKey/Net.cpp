@@ -346,6 +346,9 @@ static bool lockValue(const String& resp, char* val, size_t n, uint32_t& ts) {
 // 다른 네트워크 작업(특히 다른 사람 문 열기)이 기다리면 바로 그만둔다
 static void pollLock(const StConf& c, uint32_t t0, LockPoll& lp, JsonArray out) {
   String path = "/v1/devices/" + c.deviceId + "/components/" + c.component + "/capabilities/" + c.capability + "/status";
+  // 명령용 커스텀 capability는 상태 값이 비어 있을 수 있다 → 같은 기기의 표준 lock capability로 바꿔 읽는다
+  String stdPath = "/v1/devices/" + c.deviceId + "/components/" + c.component + "/capabilities/lock/status";
+  bool usedStd = c.capability == "lock";
   String first;
   for (int i = 0; i < 6; i++) {
     if (i) vTaskDelay(pdMS_TO_TICKS(1000));
@@ -357,8 +360,15 @@ static void pollLock(const StConf& c, uint32_t t0, LockPoll& lp, JsonArray out) 
     row.add(millis() - t0);
     char v[24] = "";
     uint32_t ts = 0;
+    if (code == 200 && !lockValue(resp, v, sizeof(v), ts) && !usedStd) {
+      usedStd = true;
+      path = stdPath;
+      code = apiRequest("GET", path, "", nullptr, "Bearer " + t.access, resp);
+      row.add("lock");  // 표준 lock capability로 바꿈
+    }
     if (code != 200 || !lockValue(resp, v, sizeof(v), ts)) {
       row.add(code);
+      if (code == 200) row.add(resp.substring(0, 60));  // 값을 못 찾은 응답 앞부분 (형식 확인용)
       if (code != 200) break;  // 이 capability는 상태를 못 읽음
       continue;
     }
