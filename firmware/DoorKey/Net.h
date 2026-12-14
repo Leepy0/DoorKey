@@ -5,6 +5,10 @@
 // 다른 태스크는 요청만 큐에 넣고 즉시 반환한다.
 namespace Net {
 
+// 새 TLS 연결이 실패했을 때 유지 중인 SmartThings 연결을 닫아 내부 RAM을 비운다 (net 태스크에서만 호출).
+// 닫은 게 있으면 true → 호출한 쪽이 한 번 더 시도한다
+bool releaseTls();
+
 struct Status {
   bool hasToken;
   bool authBroken;         // 리프레시 토큰 무효 → 재인증 필요

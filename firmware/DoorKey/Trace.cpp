@@ -8,6 +8,7 @@
 #include <algorithm>
 #include "config.h"
 #include "Store.h"
+#include "Net.h"
 
 // 주의: 이 파일에서는 Log::printf를 부르지 않는다 (Log가 Trace::addLog를 부르므로 되돌이 방지).
 //       진단은 Serial로만 남기고, 업로드 결과는 Info로 웹 UI에 보인다.
@@ -346,6 +347,7 @@ static void doUpload() {
       String url = base + "d=" + r.day + "&off=" + r.off;
       String resp;
       code = postChunk(url, buf, n, resp);
+      if (code < 0 && Net::releaseTls()) code = postChunk(url, buf, n, resp);  // 메모리 부족이면 ST 연결을 닫고 한 번 더
       calls++;
       bool need;
       long have = code == 200 ? parseHave(resp, need) : -1;

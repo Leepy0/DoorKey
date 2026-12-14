@@ -363,7 +363,7 @@ function savePres(btn){const items=S.devices.map(d=>{const e=$("pi"+d.slot);retu
  const bad=items.find(i=>i.id&&!UUID.test(i.id));if(bad){const d=S.devices.find(x=>x.slot==bad.slot);$("pi"+bad.slot).focus();return toast(`${d.name}: ID는 8-4-4-4-12자리 형식이어야 합니다`)}
  post("/api/pres",{items,presFallback:$("p_presFallback").checked},btn)}
 
-function renderSys(){$("sysInfo").innerHTML=[["IP",S.ip],["Wi-Fi",S.ssid+(S.rssi?` (${S.rssi} dBm)`:"")],["가동",dur(S.uptime)],["힙",`${Math.round(S.heap/1024)}KB (최소 ${Math.round(S.minHeap/1024)}KB)`],["PSRAM",Math.round(S.psram/1024)+"KB"],
+function renderSys(){$("sysInfo").innerHTML=[["IP",S.ip],["Wi-Fi",S.ssid+(S.rssi?` (${S.rssi} dBm)`:"")],["가동",dur(S.uptime)],["힙",`${Math.round(S.heap/1024)}KB (최소 ${Math.round(S.minHeap/1024)}KB · 최대 블록 ${Math.round((S.maxBlk||0)/1024)}KB)`],["PSRAM",Math.round(S.psram/1024)+"KB"],
  ["BLE 광고",`${S.ble.adv} (RPA ${S.ble.rpa}, 캐시 ${S.ble.hit}, 누락 ${S.ble.drop})`],["펌웨어",S.fw]].map(([k,v])=>`<div>${k}</div><div>${esc(v)}</div>`).join("");
  const u=S.upd||{},UST={idle:"확인 전",checking:"확인 중…",available:"새 버전 있음",latest:"최신 버전입니다",downloading:`받는 중 ${u.progress}%`,error:"오류"};
  $("updBox").innerHTML=[["현재 버전",S.fw],["최신 릴리스",u.latest||"—"],["마지막 확인",u.checkedAgo<0?"—":ago(u.checkedAgo)],["상태",(UST[u.st]||u.st)+(u.st=="error"&&u.err?" — "+u.err:"")],...(u.notes&&u.st=="available"?[["변경 내용",u.notes]]:[])].map(([k,v])=>`<div>${k}</div><div>${esc(v)}</div>`).join("");
@@ -404,7 +404,9 @@ async function testUnlock(btn){if(await ask({title:"현관문 열기",msg:"지�
 function enroll(btn){post("/api/enroll",{name:$("enName").value.trim()},btn)}
 async function bkey(s,on,btn){if(!on&&!await ask({title:"비컨 키 해제",msg:"이 폰은 시간 코드 없이도 귀가로 판단합니다 (녹음한 신호 재생에 취약해짐).",ok:"해제"}))return;
  const j=await post("/api/device/bkey",{slot:s,on},btn);if(j&&j.key){copyKey(j.key);toast("키를 만들었습니다 — 갤럭시 앱의 '비컨 키'에 붙여넣으세요 (복사됨)")}}
-function copyKey(k){try{navigator.clipboard.writeText(k).then(()=>toast("복사됨"),()=>{})}catch(e){}}
+function copyText(t){if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(t).then(()=>toast("복사됨"),()=>copyOld(t));return}copyOld(t)}
+function copyOld(t){const a=document.createElement("textarea");a.value=t;a.setAttribute("readonly","");a.style.position="fixed";a.style.opacity="0";document.body.appendChild(a);a.select();let ok=false;try{ok=document.execCommand("copy")}catch(e){}a.remove();toast(ok?"복사됨":"복사 실패 — 길게 눌러 선택하세요")}
+function copyKey(k){copyText(k)}
 function updDev(s,btn){post("/api/device/update",{slot:s,name:$("nm"+s).value.trim(),enabled:$("en"+s).checked},btn)}
 async function delDev(s,btn){const d=S.devices.find(x=>x.slot==s),n=d?d.name:"기기";
  if(await ask({title:n+" 삭제",msg:"이 폰의 신원 키(IRK)가 지워져 귀가를 감지하지 못하게 됩니다. 다시 쓰려면 블루투스 페어링부터 다시 등록해야 합니다.",ok:n+" 삭제"}))post("/api/device/delete",{slot:s},btn)}
@@ -425,7 +427,7 @@ function doOta(btn){const f=$("fwFile").files[0];if(!f)return toast("_ota.bin �
 async function doUpd(btn){const u=S.upd;if(await ask({title:`v${u.latest} 설치`,msg:`다운로드와 설치에 1분 정도 걸리고 끝나면 재부팅합니다. 그동안 귀가 감지와 문 열기가 멈춥니다. 새 버전이 정상 동작하지 않으면 자동으로 이전 버전(v${S.fw})으로 돌아갑니다.`+(u.notes?` 변경 내용: ${u.notes}`:""),ok:`v${u.latest} 설치`,danger:false}))post("/api/upd/install",{},btn)}
 async function doReboot(btn){if(await ask({title:"재부팅",msg:"약 20초 동안 귀가 감지와 웹 화면이 멈춥니다.",ok:"재부팅",danger:false}))post("/api/reboot",{},btn)}
 async function doFactory(btn){if(await ask({title:"설정 초기화",msg:"등록된 폰, SmartThings 인증·앱 정보, 판정 설정, 알림 URL, 관리자 비밀번호, Wi-Fi가 모두 지워지고 재부팅합니다. 되돌릴 수 없습니다.",ok:"모두 지우고 초기화",type:"초기화"}))post("/api/factory",{},btn)}
-function copyLog(){navigator.clipboard.writeText(logLines.join("\n")).then(()=>toast("복사됨"))}
+function copyLog(){copyText(logLines.join("\n"))}
 $("autoSw").onchange=e=>post("/api/params",{autoEnabled:e.target.checked},e.target);
 
 // 마지막 갱신 표시. 응답이 끊기면 본문을 흐리게 하고 경고

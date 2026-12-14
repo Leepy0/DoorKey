@@ -102,6 +102,7 @@ static void hStatus() {
   d["rssi"] = WiFi.isConnected() ? WiFi.RSSI() : 0;
   d["heap"] = ESP.getFreeHeap();
   d["minHeap"] = ESP.getMinFreeHeap();
+  d["maxBlk"] = ESP.getMaxAllocHeap();  // 가장 큰 연속 블록: TLS 연결에 40KB 넘게 필요
   d["psram"] = ESP.getFreePsram();
   d["auto"] = Store::params().autoEnabled;
   d["defaultPass"] = adminPass == DEFAULT_ADMIN_PASS;

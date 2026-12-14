@@ -37,6 +37,14 @@ static volatile uint32_t netAliveMs = 0;  // net 태스크가 마지막으로 �
 
 static NetworkClientSecure* api = nullptr;  // SmartThings 전용, 연결을 재사용한다
 
+// TLS 한 연결에 내부 RAM 40KB 이상이 연속으로 필요하다. 오래 켜 두면 조각나서 두 번째 연결을 못 여는 일이 생긴다(HTTP -1).
+// 그때 유지 중인 SmartThings 연결을 닫는다. 외출 중이면 warmLoop가 30초 안에 다시 연다
+bool releaseTls() {
+  if (!api || !api->connected()) return false;
+  api->stop();
+  return true;
+}
+
 static uint32_t nextRefreshMs = 15000;  // 부팅 15초 뒤 첫 갱신
 static uint32_t refreshBackoffMs = 60000;
 
@@ -578,6 +586,16 @@ static void sendNotify(const char* msg, const char* click) {
   http.addHeader("Content-Type", "text/plain; charset=utf-8");
   int code = http.POST((uint8_t*)msg, strlen(msg));
   http.end();
+  if (code < 0 && Net::releaseTls()) {
+    if (url.startsWith("https://") ? http.begin(sc, url) : http.begin(plain, url)) {
+      http.addHeader("Title", "DoorKey");
+      ntfyAuth(http);
+      if (click && *click) http.addHeader("Click", click);
+      http.addHeader("Content-Type", "text/plain; charset=utf-8");
+      code = http.POST((uint8_t*)msg, strlen(msg));
+      http.end();
+    }
+  }
   if (code < 200 || code >= 300) Log::printf("알림 전송 실패 (HTTP %d)", code);
 }
 
@@ -670,7 +688,13 @@ static void sendHeartbeat() {
   }
   int code = began ? http.GET() : -100;
   http.end();
+  if (code < 0 && began && Net::releaseTls()) {
+    began = url.startsWith("https://") ? http.begin(sc, url) : http.begin(plain, url);
+    code = began ? http.GET() : -100;
+    http.end();
+  }
   bool ok = code >= 200 && code < 300;
+  if (!ok) nextHbMs = millis() + 60000UL;  // 실패하면 1분 뒤 다시
   uint32_t fails;
   {
     SLock l;
@@ -787,6 +811,13 @@ static void pollCmd() {
   int code = began ? http.GET() : -100;
   String body = code == 200 ? http.getString() : String();
   http.end();
+  if (code < 0 && began && Net::releaseTls()) {
+    began = url.startsWith("https://") ? http.begin(sc, url) : http.begin(plain, url);
+    if (began) ntfyAuth(http);
+    code = began ? http.GET() : -100;
+    body = code == 200 ? http.getString() : String();
+    http.end();
+  }
   {
     SLock l;
     S.ntfyAtMs = millis();
@@ -917,8 +948,8 @@ static void handle(const Job& j) {
       break;
     case JobType::Presence: doPresence(j); break;
     case JobType::Heartbeat:
-      sendHeartbeat();
       nextHbMs = millis() + HB_INTERVAL_SEC * 1000UL;
+      sendHeartbeat();
       break;
     case JobType::CmdPoll:
       pollCmd();
@@ -978,6 +1009,17 @@ static void task(void*) {
       cmdLoop();
       if (!anyAway) Ota::periodic();  // 외출 중엔 업데이트 확인을 미룬다 (귀가 순간 문 열기와 겹치지 않게)
       if (!anyAway) Trace::uploadLoop();  // 귀가 기록 업로드도 같은 이유로 외출 중엔 미룬다
+    }
+    // 새벽 4시대, 모두 집에 있고 6시간 넘게 켜져 있으면 하루 한 번 재부팅 (조각난 내부 RAM 정리)
+    if (!anyAway && millis() > 6UL * 3600 * 1000) {
+      time_t now = time(nullptr);
+      struct tm lt;
+      if (now > 1700000000 && localtime_r(&now, &lt) && lt.tm_hour == 4) {
+        Log::printf("새벽 정기 재부팅 (가동 %lu시간)", (unsigned long)(millis() / 3600000UL));
+        if (WiFi.isConnected()) Trace::uploadLoop(true);  // 쌓인 기록 먼저 올리기
+        delay(500);
+        ESP.restart();
+      }
     }
   }
 }
