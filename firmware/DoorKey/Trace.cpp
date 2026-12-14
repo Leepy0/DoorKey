@@ -4,6 +4,7 @@
 #include <NetworkClientSecure.h>
 #include <HTTPClient.h>
 #include <time.h>
+#include <esp_system.h>
 #include <vector>
 #include <algorithm>
 #include "config.h"
@@ -443,6 +444,17 @@ bool open(const String& day, File& f) {
   return (bool)f;
 }
 
+// 재부팅 직전(ESP.restart → esp_restart가 부른다): 쌓인 줄을 다 쓰고 파일시스템을 닫는다.
+// 쓰는 도중 재시작되면 줄이 깨지거나 쓰레기 바이트가 남는다 (1.0.13 업데이트 때 실제로 생김)
+static void onShutdown() {
+  if (!mounted || !q) return;
+  uint32_t t0 = millis();
+  while (uxQueueMessagesWaiting(q) && millis() - t0 < 1500) vTaskDelay(pdMS_TO_TICKS(20));  // 기록 태스크(우선순위 0)가 비우게
+  if (xSemaphoreTake(fsMtx, pdMS_TO_TICKS(1500)) != pdTRUE) return;  // 쓰는 중이면 끝날 때까지
+  FFat.end();
+  mounted = false;  // 잠금은 풀지 않는다: 재시작까지 아무도 파일을 열지 않게
+}
+
 void begin() {
   memset(&I, 0, sizeof(I));
   fsMtx = xSemaphoreCreateMutex();
@@ -463,6 +475,7 @@ void begin() {
   q = xQueueCreate(QLEN, sizeof(char*));
   // 우선순위 0: BLE 처리·웹·네트워크보다 뒤에서 천천히 쓴다
   xTaskCreatePinnedToCore(writerTask, "trace", 6144, nullptr, 0, nullptr, 1);
+  esp_register_shutdown_handler(onShutdown);
 }
 
 }  // namespace Trace
