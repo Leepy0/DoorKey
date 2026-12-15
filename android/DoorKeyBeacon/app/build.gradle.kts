@@ -12,8 +12,8 @@ android {
         applicationId = "net.pyeong.doorkeybeacon"
         minSdk = 29
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.3"
+        versionCode = 5
+        versionName = "1.3.1"
     }
 
     // CI(GitHub Actions): 레포 secret의 키스토어로 서명. 로컬(Android Studio): 디버그 키.
