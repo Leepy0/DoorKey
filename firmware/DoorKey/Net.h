@@ -27,6 +27,7 @@ struct Status {
   char lockVal[24];        // 마지막으로 읽은 값 (빈 값 = 못 읽음)
   int32_t lockChangeMs;    // 요청 시작부터 값이 바뀐 것을 처음 본 시각까지 (-1 = 못 봄)
   uint32_t lockTs;         // SmartThings가 알려준 그 값의 시각 (epoch, 0 = 모름)
+  int32_t lockAtMs;        // 요청 시작부터 도어락이 실제로 열린 시각까지 (SmartThings 기록, -1 = 모름)
   // 연결 유지
   bool warm;
   uint32_t warmConnects;

@@ -5,6 +5,7 @@
 #include <ArduinoJson.h>
 #include <base64.h>
 #include <time.h>
+#include <sys/time.h>
 #include "mbedtls/x509.h"
 #include "Log.h"
 #include "StRoots.h"
@@ -321,65 +322,161 @@ static String buildCommand(const StConf& c) {
 
 struct LockPoll {
   char val[24] = "";
-  int32_t changeMs = -1;
-  uint32_t ts = 0;
+  int32_t changeMs = -1;  // 요청 시작 → 값이 바뀐 것을 처음 본 조회 (-1 = 못 봄)
+  uint32_t ts = 0;        // 마지막으로 읽은 값의 SmartThings 시각 (epoch)
+  int32_t atMs = -1;      // 요청 시작 → SmartThings가 기록한 열림 시각 (-1 = 모름). 조회 간격과 무관한 실제 시각
 };
 
 static uint32_t parseIso(const char* s);
 
-// 상태 응답 {"lock":{"value":"unlocked","timestamp":"..."}} 같은 형태에서 첫 속성의 값과 시각
-static bool lockValue(const String& resp, char* val, size_t n, uint32_t& ts) {
-  JsonDocument doc;
-  if (deserializeJson(doc, resp) || !doc.is<JsonObject>()) return false;
-  for (JsonPair kv : doc.as<JsonObject>()) {
-    JsonVariant v = kv.value()["value"];
-    if (v.isNull()) continue;
-    if (v.is<const char*>()) strlcpy(val, v.as<const char*>(), n);
-    else snprintf(val, n, "%s", v.as<String>().c_str());
-    ts = parseIso(kv.value()["timestamp"] | "");
-    return true;
+// "2026-10-07T05:12:33.123Z" → epoch ms. 실패하면 0
+static int64_t parseIsoMs(const char* s) {
+  uint32_t e = parseIso(s);
+  if (!e) return 0;
+  int ms = 0;
+  const char* d = s ? strchr(s, '.') : nullptr;
+  if (d) {
+    int k = 0;
+    for (d++; isdigit((uint8_t)*d) && k < 3; d++, k++) ms = ms * 10 + (*d - '0');
+    while (k++ < 3) ms *= 10;
   }
-  return false;
+  return (int64_t)e * 1000 + ms;
 }
 
-// 문 열기 성공 뒤 1초 간격으로 최대 6번 상태를 읽어, 값이 바뀌는 시점을 잰다.
-// 다른 네트워크 작업(특히 다른 사람 문 열기)이 기다리면 바로 그만둔다
-static void pollLock(const StConf& c, uint32_t t0, LockPoll& lp, JsonArray out) {
-  String path = "/v1/devices/" + c.deviceId + "/components/" + c.component + "/capabilities/" + c.capability + "/status";
-  // 명령용 커스텀 capability는 상태 값이 비어 있을 수 있다 → 같은 기기의 표준 lock capability로 바꿔 읽는다
-  String stdPath = "/v1/devices/" + c.deviceId + "/components/" + c.component + "/capabilities/lock/status";
-  bool usedStd = c.capability == "lock";
+static int64_t epochMsNow() {
+  struct timeval tv;
+  gettimeofday(&tv, nullptr);
+  return tv.tv_sec > 1700000000 ? (int64_t)tv.tv_sec * 1000 + tv.tv_usec / 1000 : 0;
+}
+
+// 도어락 잠금 상태를 읽을 위치. 기기 전체 상태(/status)에서 한 번 찾아 기억한다.
+// 명령용 커스텀 capability(예: xxx.lock)는 상태 값이 비어 있고, 표준 lock capability가 없는 기기는 422를 준다 (1.0.15까지 매번 실패)
+static String lockKey;   // 찾을 때의 deviceId/component/capability (설정이 바뀌면 다시 찾음)
+static String lockComp, lockCap, lockAttr;
+static uint32_t lockMissMs = 0;  // 못 찾은 시각 (1시간 동안 다시 안 찾음)
+
+static bool lockish(const char* attr, JsonVariant v) {
+  if (!v.is<const char*>()) return false;
+  const char* s = v.as<const char*>();
+  if (!strcmp(s, "locked") || !strncmp(s, "unlocked", 8)) return true;
+  String a = attr;
+  a.toLowerCase();
+  return a.indexOf("lock") >= 0;
+}
+
+// 우선순위: 표준 lock.lock > 명령용 capability > 그 밖에 locked/unlocked 값이나 이름에 lock이 든 속성. 같은 component면 가산
+static int findLock(const StConf& c, const String& auth, JsonArray out) {
+  String resp;
+  int code = apiRequest("GET", "/v1/devices/" + c.deviceId + "/status", "", nullptr, auth, resp);
+  JsonArray row = out.add<JsonArray>();
+  row.add("find");
+  row.add(code);
+  if (code != 200) return code;
+  JsonDocument doc;
+  if (deserializeJson(doc, resp)) {
+    row.add("json");
+    return -2;
+  }
+  int best = 0;
+  String seen;  // 못 찾았을 때 어떤 값들이 있는지 남긴다 (형식 확인용)
+  for (JsonPair comp : doc["components"].as<JsonObject>()) {
+    for (JsonPair cap : comp.value().as<JsonObject>()) {
+      for (JsonPair at : cap.value().as<JsonObject>()) {
+        JsonVariant v = at.value()["value"];
+        if (!v.isNull() && seen.length() < 160) {
+          seen += cap.key().c_str();
+          seen += '.';
+          seen += at.key().c_str();
+          seen += '=';
+          seen += v.as<String>().substring(0, 12);
+          seen += ' ';
+        }
+        if (!lockish(at.key().c_str(), v)) continue;
+        int sc = !strcmp(cap.key().c_str(), "lock") && !strcmp(at.key().c_str(), "lock") ? 6
+                 : c.capability == cap.key().c_str()                                    ? 4
+                                                                                        : 2;
+        if (c.component == comp.key().c_str()) sc++;
+        if (sc > best) {
+          best = sc;
+          lockComp = comp.key().c_str();
+          lockCap = cap.key().c_str();
+          lockAttr = at.key().c_str();
+        }
+      }
+    }
+  }
+  if (!best) {
+    row.add("none");
+    row.add(seen);
+    Log::printf("도어락 잠금 상태 속성을 못 찾음: %.120s", seen.c_str());
+    return -3;
+  }
+  row.add(lockComp + "/" + lockCap + "." + lockAttr);
+  Log::printf("도어락 잠금 상태: %s/%s.%s", lockComp.c_str(), lockCap.c_str(), lockAttr.c_str());
+  return 200;
+}
+
+// 다른 사람 문 열기가 기다리면 상태 조회를 그만둔다 (다른 작업은 잠깐 기다리게 둔다)
+static bool unlockWaiting() {
+  Job n;
+  return xQueuePeek(q, &n, 0) == pdTRUE && (n.type == JobType::Unlock || n.type == JobType::TestUnlock);
+}
+
+// 문 열기 성공 뒤 잠금 상태를 읽어 실제로 열린 시각을 잰다.
+// 처음 8초는 1초, 그 뒤 30초까지 2초 간격. 열림 값의 SmartThings 시각(timestamp)이 요청 뒤면 그 시각을 실제 열림으로 본다
+static void pollLock(const StConf& c, uint32_t t0, int64_t reqEpochMs, LockPoll& lp, JsonArray out) {
+  String auth = "Bearer " + Store::getTokens().access;
+  String key = c.deviceId + "/" + c.component + "/" + c.capability;
+  if (lockKey != key) {
+    if (lockMissMs && millis() - lockMissMs < 3600000UL) return;
+    int code = findLock(c, auth, out);
+    if (code != 200) {
+      if (code != 401 && code > 0) lockMissMs = millis() ? millis() : 1;
+      return;
+    }
+    lockKey = key;
+    lockMissMs = 0;
+  }
+  String path = "/v1/devices/" + c.deviceId + "/components/" + lockComp + "/capabilities/" + lockCap + "/status";
   String first;
-  for (int i = 0; i < 6; i++) {
-    if (i) vTaskDelay(pdMS_TO_TICKS(1000));
-    if (uxQueueMessagesWaiting(q)) break;
-    StTokens t = Store::getTokens();
+  int fails = 0;
+  for (int i = 0; millis() - t0 < 30000; i++) {
+    if (i) vTaskDelay(pdMS_TO_TICKS(i < 8 ? 1000 : 2000));
+    netAliveMs = millis();
+    if (unlockWaiting()) break;
     String resp;
-    int code = apiRequest("GET", path, "", nullptr, "Bearer " + t.access, resp);
+    int code = apiRequest("GET", path, "", nullptr, auth, resp);
     JsonArray row = out.add<JsonArray>();
     row.add(millis() - t0);
-    char v[24] = "";
-    uint32_t ts = 0;
-    if (code == 200 && !lockValue(resp, v, sizeof(v), ts) && !usedStd) {
-      usedStd = true;
-      path = stdPath;
-      code = apiRequest("GET", path, "", nullptr, "Bearer " + t.access, resp);
-      row.add("lock");  // 표준 lock capability로 바꿈
+    JsonDocument doc;
+    char vb[24] = "";
+    const char* v = nullptr;
+    if (code == 200 && !deserializeJson(doc, resp)) {
+      JsonVariant jv = doc[lockAttr]["value"];
+      if (!jv.isNull()) {
+        strlcpy(vb, jv.as<String>().c_str(), sizeof(vb));
+        v = vb;
+      }
     }
-    if (code != 200 || !lockValue(resp, v, sizeof(v), ts)) {
+    if (!v) {
       row.add(code);
-      if (code == 200) row.add(resp.substring(0, 60));  // 값을 못 찾은 응답 앞부분 (형식 확인용)
-      if (code != 200) break;  // 이 capability는 상태를 못 읽음
+      if (code == 200) row.add(resp.substring(0, 60));
+      if (code == 404 || code == 422) lockKey = "";  // 위치가 바뀜 → 다음에 다시 찾음
+      if (code == 404 || code == 422 || ++fails >= 3) break;
       continue;
     }
+    int64_t tsMs = parseIsoMs(doc[lockAttr]["timestamp"] | "");
     row.add(v);
-    row.add(ts);
+    row.add(tsMs ? (int32_t)(tsMs - reqEpochMs) : 0);  // 요청 시작 기준 값의 시각 (ms)
     strlcpy(lp.val, v, sizeof(lp.val));
-    lp.ts = ts;
-    if (i == 0) {
-      first = v;
-    } else if (first != v) {
-      lp.changeMs = (int32_t)(millis() - t0);
+    lp.ts = (uint32_t)(tsMs / 1000);
+    bool unlocked = !strncmp(v, "unlocked", 8);
+    bool fresh = tsMs && reqEpochMs && tsMs >= reqEpochMs - 2000;  // 시계 차이 2초 허용
+    if (i == 0) first = v;
+    bool changed = i > 0 && first != v;
+    if ((unlocked && fresh) || changed) {
+      if (i > 0) lp.changeMs = (int32_t)(millis() - t0);
+      if (fresh) lp.atMs = (int32_t)(tsMs - reqEpochMs);
       break;
     }
   }
@@ -389,6 +486,7 @@ static void doUnlock(const Job& j) {
   StConf c = Store::getSt();
   StTokens t = Store::getTokens();
   uint32_t t0 = millis();
+  int64_t reqEpochMs = epochMsNow();
   int code;
   String resp;
   if (t.access.isEmpty()) {
@@ -424,7 +522,7 @@ static void doUnlock(const Job& j) {
   tr["warm"] = httpMs < 700;  // 대략: TLS 핸드셰이크를 건너뛰었는가
   if (!ok) tr["resp"] = resp.substring(0, 200);
   LockPoll lp;
-  if (ok) pollLock(c, t0, lp, tr["lock"].to<JsonArray>());
+  if (ok) pollLock(c, t0, reqEpochMs, lp, tr["lock"].to<JsonArray>());
   {
     SLock l;
     S.cmdCode = code;
@@ -438,8 +536,11 @@ static void doUnlock(const Job& j) {
     strlcpy(S.lockVal, lp.val, sizeof(S.lockVal));
     S.lockChangeMs = lp.changeMs;
     S.lockTs = lp.ts;
+    S.lockAtMs = lp.atMs;
   }
   tr["lockChange"] = lp.changeMs;
+  tr["lockAt"] = lp.atMs;  // 요청 시작 → 도어락이 실제로 열린 시각 (SmartThings 기록, -1 = 모름)
+  if (lp.val[0]) tr["lockVal"] = lp.val;
   Trace::add(tr, !ok);
   Log::printf("문 열기%s [%s] HTTP %d — 요청 %lums, 감지 후 %lums", j.type == JobType::TestUnlock ? "(테스트)" : "",
               j.who, code, (unsigned long)httpMs, (unsigned long)totalMs);
@@ -1183,6 +1284,8 @@ Status status() {
 
 void begin() {
   memset(&S, 0, sizeof(S));
+  S.lockChangeMs = -1;
+  S.lockAtMs = -1;
   for (int i = 0; i < MAX_DEVICES; i++) presClear(i);
   sMtx = xSemaphoreCreateMutex();
   q = xQueueCreate(8, sizeof(Job));
