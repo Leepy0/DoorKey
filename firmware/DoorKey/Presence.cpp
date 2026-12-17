@@ -400,7 +400,7 @@ static void epFinish(int slot, uint32_t now) {
   p["exit"] = P.exitRssi;
   p["delay"] = P.unlockDelaySec;
 
-  int32_t respDt = -1;
+  int32_t respDt = -1, lockDt = -1;
   if (e.opened) {
     Net::Status ns = Net::status();
     if (ns.cmdAtMs && (int32_t)(ns.cmdAtMs - e.confirmMs) >= 0 && !strcmp(ns.cmdWho, devName(slot))) {
@@ -410,7 +410,10 @@ static void epFinish(int slot, uint32_t now) {
       u["respDt"] = ns.cmdTotalMs;  // 판정(감지) → 응답
       u["lockChange"] = ns.lockChangeMs;
       u["lockVal"] = ns.lockVal;
+      u["lockAt"] = ns.lockAtMs;  // 요청 시작 → 도어락 실제 열림 (SmartThings 기록, -1 = 모름)
       respDt = (int32_t)ns.cmdTotalMs;
+      // 판정(감지) → 도어락 실제 열림 = (감지 → 요청 시작) + (요청 시작 → 열림)
+      if (ns.lockAtMs >= 0) lockDt = (int32_t)(ns.cmdTotalMs - ns.cmdHttpMs) + ns.lockAtMs;
     }
   }
 
@@ -443,6 +446,10 @@ static void epFinish(int slot, uint32_t now) {
     nd.add((int32_t)(a * 1000) - (int32_t)e.confirmMs);
     nd.add((int32_t)(b * 1000 + 999) - (int32_t)e.confirmMs);
     if (respDt >= 0) d["openToPeak"] = peakDt - respDt;  // +: 가장 가까워지기 전에 열림, -: 지나간 뒤 열림
+    if (lockDt >= 0) d["lockToPeak"] = peakDt - lockDt;  // 같은 기준, 도어락이 실제로 열린 시각으로
+  }
+  if (lockDt >= 0) {
+    d["lockDt"] = lockDt;
   }
   Trace::add(d, e.opened && (!d["unlock"].is<JsonObject>() || d["unlock"]["code"].as<int>() < 200 ||
                              d["unlock"]["code"].as<int>() >= 300));
