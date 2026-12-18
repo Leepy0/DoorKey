@@ -146,6 +146,116 @@ static bool tlsInsecureNow() {
   return S.tlsInsecure;
 }
 
+// ---------------------------------------------------------------- 호출 한도 (402·429)
+//
+// SmartThings는 계정별 API 호출 한도를 넘으면 402(PaymentRequiredError), 짧은 시간에 몰리면 429를 준다.
+// 이때 계속 부르면 소용없고 한도만 더 쓰므로 일정 시간 주기 호출(위치·잠금 상태 조회)을 멈춘다.
+// 문 열기·연결 확인은 사람이 기다리는 일이라 멈추지 않는다
+static const uint32_t BLOCK_402_MS = 3600000UL;  // 1시간
+static const uint32_t BLOCK_429_MS = 120000UL;   // 2분
+static uint32_t blockUntilMs = 0;  // 0 = 안 멈춤
+static int blockCode = 0;
+static bool blockEpisode = false;  // 한도 초과 알림을 이미 보냄 (성공 응답이 오면 끝)
+static int callDay = -1;           // 호출 수를 세는 날 (tm_yday, -1 = 시각 모름)
+
+// SmartThings 오류 응답에서 사람이 읽을 부분만: {"error":{"code":..,"message":..}} → "code: message"
+static String errText(const String& resp, size_t maxLen) {
+  JsonDocument doc;
+  String out;
+  if (!deserializeJson(doc, resp)) {
+    JsonVariant e = doc["error"].is<JsonObject>() ? doc["error"] : doc.as<JsonVariant>();
+    const char* c = e["code"] | "";
+    const char* m = e["message"] | "";
+    if (*c) out = c;
+    if (*m) out += (out.length() ? ": " : "") + String(m);
+  }
+  if (!out.length()) out = resp;
+  if (out.length() > maxLen) out = out.substring(0, maxLen);
+  return out;
+}
+
+static void countCall() {
+  time_t t = time(nullptr);
+  struct tm lt;
+  int day = t > 1700000000 && localtime_r(&t, &lt) ? lt.tm_yday : -1;
+  uint32_t yesterday = 0;
+  bool roll = false;
+  {
+    SLock l;
+    if (day >= 0 && callDay >= 0 && day != callDay) {
+      yesterday = S.stCallsToday;
+      S.stCallsYday = yesterday;
+      S.stCallsToday = 0;
+      roll = true;
+    }
+    if (day >= 0) callDay = day;
+    S.stCallsToday++;
+  }
+  if (roll) {
+    JsonDocument tr;
+    tr["ev"] = "stcalls";
+    tr["n"] = yesterday;  // 전날 SmartThings API 호출 수
+    Trace::add(tr);
+    Log::printf("SmartThings API 호출 어제 %lu회", (unsigned long)yesterday);
+  }
+}
+
+static void noteApiResult(const String& path, int code, const String& resp) {
+  if (path.startsWith("/oauth")) return;
+  if (code >= 200 && code < 300) {
+    bool ended;
+    {
+      SLock l;
+      ended = blockEpisode;
+      blockEpisode = false;
+      blockUntilMs = 0;
+      S.blockSec = 0;
+    }
+    if (ended) Log::printf("SmartThings 호출 다시 됨");
+    return;
+  }
+  if (code != 402 && code != 429) return;
+  uint32_t ms = code == 402 ? BLOCK_402_MS : BLOCK_429_MS;
+  bool first;
+  {
+    SLock l;
+    blockUntilMs = (millis() + ms) | 1;
+    blockCode = code;
+    first = !blockEpisode;
+    blockEpisode = true;
+    strlcpy(S.blockMsg, errText(resp, sizeof(S.blockMsg) - 1).c_str(), sizeof(S.blockMsg));
+    Log::utf8Fix(S.blockMsg);
+  }
+  String msg = errText(resp, 200);
+  Log::printf("SmartThings HTTP %d — %lu분 동안 주기 조회 멈춤: %.200s", code, (unsigned long)(ms / 60000), msg.c_str());
+  if (first) {
+    JsonDocument tr;
+    tr["ev"] = "stblock";
+    tr["code"] = code;
+    tr["resp"] = resp.substring(0, 300);
+    Trace::add(tr, true);
+    if (code == 402) {
+      char m[240];
+      snprintf(m, sizeof(m), "SmartThings API 호출 한도 초과 (HTTP 402) — 문 열기가 안 됩니다. 비밀번호·열쇠를 쓰세요. %.120s", msg.c_str());
+      sendNotify(m, nullptr);
+    }
+  }
+}
+
+uint32_t stBlockedSec() {
+  SLock l;
+  if (!blockUntilMs) return 0;
+  int32_t left = (int32_t)(blockUntilMs - millis());
+  if (left <= 0) {
+    blockUntilMs = 0;
+    S.blockSec = 0;
+    return 0;
+  }
+  S.blockSec = left / 1000 + 1;
+  S.blockCode = blockCode;
+  return S.blockSec;
+}
+
 // SmartThings API 호출. 유지 중인 TLS 연결이 있으면 그대로 쓴다.
 static int apiRequest(const char* method, const String& path, const String& body, const char* ctype,
                       const String& auth, String& resp, bool retry = true) {
@@ -158,6 +268,7 @@ static int apiRequest(const char* method, const String& path, const String& body
   if (auth.length()) http.addHeader("Authorization", auth);
   if (ctype) http.addHeader("Content-Type", ctype);
   http.addHeader("Accept", "application/json");
+  countCall();
   int code = http.sendRequest(method, (uint8_t*)body.c_str(), body.length());
   if (code > 0) {
     resp = http.getString();
@@ -165,6 +276,7 @@ static int apiRequest(const char* method, const String& path, const String& body
     resp = HTTPClient::errorToString(code);
   }
   http.end();
+  if (code > 0) noteApiResult(path, code, resp);
   if (code > 0 && !tlsInsecureNow()) tlsVerified();
   if (code <= 0 && tlsFailRetryInsecure()) return apiRequest(method, path, body, ctype, auth, resp, false);
   if (code <= 0 && retry && millis() - t0 < 3000) {
@@ -423,7 +535,8 @@ static bool unlockWaiting() {
 }
 
 // 문 열기 성공 뒤 잠금 상태를 읽어 실제로 열린 시각을 잰다.
-// 처음 8초는 1초, 그 뒤 30초까지 2초 간격. 열림 값의 SmartThings 시각(timestamp)이 요청 뒤면 그 시각을 실제 열림으로 본다
+// 호출 한도를 아끼려고 바로·2초·5초·10초 뒤 네 번만 읽는다. 열림 값의 SmartThings 시각(timestamp)이 요청 뒤면 그 시각을 실제 열림으로 본다
+static const uint16_t LOCK_POLL_GAP_MS[] = {0, 2000, 3000, 5000};
 static void pollLock(const StConf& c, uint32_t t0, int64_t reqEpochMs, LockPoll& lp, JsonArray out) {
   String auth = "Bearer " + Store::getTokens().access;
   String key = c.deviceId + "/" + c.component + "/" + c.capability;
@@ -440,10 +553,10 @@ static void pollLock(const StConf& c, uint32_t t0, int64_t reqEpochMs, LockPoll&
   String path = "/v1/devices/" + c.deviceId + "/components/" + lockComp + "/capabilities/" + lockCap + "/status";
   String first;
   int fails = 0;
-  for (int i = 0; millis() - t0 < 30000; i++) {
-    if (i) vTaskDelay(pdMS_TO_TICKS(i < 8 ? 1000 : 2000));
+  for (int i = 0; i < (int)(sizeof(LOCK_POLL_GAP_MS) / sizeof(LOCK_POLL_GAP_MS[0])) && millis() - t0 < 30000; i++) {
+    if (i) vTaskDelay(pdMS_TO_TICKS(LOCK_POLL_GAP_MS[i]));
     netAliveMs = millis();
-    if (unlockWaiting()) break;
+    if (unlockWaiting() || stBlockedSec()) break;
     String resp;
     int code = apiRequest("GET", path, "", nullptr, auth, resp);
     JsonArray row = out.add<JsonArray>();
@@ -522,7 +635,7 @@ static void doUnlock(const Job& j) {
   tr["warm"] = httpMs < 700;  // 대략: TLS 핸드셰이크를 건너뛰었는가
   if (!ok) tr["resp"] = resp.substring(0, 200);
   LockPoll lp;
-  if (ok) pollLock(c, t0, reqEpochMs, lp, tr["lock"].to<JsonArray>());
+  if (ok && !stBlockedSec()) pollLock(c, t0, reqEpochMs, lp, tr["lock"].to<JsonArray>());
   {
     SLock l;
     S.cmdCode = code;
@@ -544,11 +657,11 @@ static void doUnlock(const Job& j) {
   Trace::add(tr, !ok);
   Log::printf("문 열기%s [%s] HTTP %d — 요청 %lums, 감지 후 %lums", j.type == JobType::TestUnlock ? "(테스트)" : "",
               j.who, code, (unsigned long)httpMs, (unsigned long)totalMs);
-  if (!ok) Log::printf("응답: %.100s", resp.c_str());
+  if (!ok) Log::printf("응답: %.200s", errText(resp, 200).c_str());
 
   if (j.type == JobType::Unlock && !ok) {  // 실패만 알림. 열림은 로그에만
     char m[160];
-    snprintf(m, sizeof(m), "%s 귀가 감지 — 문 열기 실패 (HTTP %d)", j.who, code);
+    snprintf(m, sizeof(m), "%s 귀가 감지 — 문 열기 실패 (HTTP %d) %.80s", j.who, code, code > 0 ? errText(resp, 80).c_str() : "");
     sendNotify(m);
   }
 }
@@ -600,7 +713,7 @@ static void doPresence(const Job& j) {
 
   int8_t val = -1;
   uint32_t since = 0;
-  char err[96] = "";
+  char err[sizeof(Pres::err)] = "";
   if (code == 200) {
     JsonDocument doc;
     if (deserializeJson(doc, resp)) {
@@ -614,6 +727,9 @@ static void doPresence(const Job& j) {
     }
   } else if (code == 403 || code == 404) {
     snprintf(err, sizeof(err), "HTTP %d — 이 토큰으로 볼 수 없는 기기 (ID 확인)", code);
+  } else if (code > 0) {
+    snprintf(err, sizeof(err), "HTTP %d %s", code, errText(resp, 120).c_str());
+    Log::utf8Fix(err);
   } else {
     snprintf(err, sizeof(err), "HTTP %d", code);
   }
@@ -1278,6 +1394,7 @@ uint32_t taskAliveMs() { return netAliveMs; }
 bool isAnyAway() { return anyAway; }
 
 Status status() {
+  stBlockedSec();  // 남은 시간 갱신
   SLock l;
   return S;
 }

@@ -216,11 +216,20 @@ static bool awayMatches(const Rt& r, const Net::Pres& p, uint32_t now) {
   return true;
 }
 
-// 미감지가 된 뒤(또는 마지막 조회 성공 뒤) PRES_STALE_SEC 넘게 조회 성공이 없는가
+// 위치 조회 주기 (초). SmartThings API 호출 한도를 아끼려고 판단에 필요한 때만 자주 부른다.
+// 귀가 후 '집' 대기 10초, 미감지 처음 PRES_FAST_FOR_SEC 동안 PRES_POLL_FAST_SEC, 그 뒤 PRES_POLL_UNSEEN_SEC,
+// 집·외출 확정 상태는 화면 표시용이라 PRES_POLL_SLOW_SEC
+static uint32_t presItvSec(const Rt& r, uint32_t now) {
+  if (r.stWait) return ST_WAIT_POLL_SEC;
+  if (r.st == St::Unseen) return now - r.stSinceMs < PRES_FAST_FOR_SEC * 1000UL ? PRES_POLL_FAST_SEC : PRES_POLL_UNSEEN_SEC;
+  return PRES_POLL_SLOW_SEC;
+}
+
+// 미감지가 된 뒤(또는 마지막 조회 성공 뒤) 조회 주기 + PRES_STALE_SEC 넘게 조회 성공이 없는가
 static bool presStale(const Rt& r, const Net::Pres& p, uint32_t now) {
   uint32_t ref = r.stSinceMs;
   if (p.okMs && (int32_t)(p.okMs - ref) > 0) ref = p.okMs;
-  return now - ref > PRES_STALE_SEC * 1000UL;
+  return now - ref > (PRES_STALE_SEC + presItvSec(r, now)) * 1000UL;
 }
 
 Chk check(int slot) {
@@ -239,12 +248,12 @@ void presPollNow() {
   for (int i = 0; i < MAX_DEVICES; i++) presNextMs[i] = millis();
 }
 
-// 미감지 중 30초, 그 외 5분마다 조회 (조회는 net 태스크가 한다)
+// presItvSec 주기로 조회 (조회는 net 태스크가 한다). 402·429로 멈춘 동안은 건너뛴다
 static void presPoll(int slot, const Rt& r, uint32_t now) {
   const Device& dv = Store::devices()[slot];
   if (!dv.presId[0] || (int32_t)(now - presNextMs[slot]) < 0) return;
-  if (Net::requestPresence(slot, dv.name, dv.presId))
-    presNextMs[slot] = now + (r.stWait ? ST_WAIT_POLL_SEC : r.st == St::Unseen ? PRES_POLL_FAST_SEC : PRES_POLL_SLOW_SEC) * 1000UL;
+  if (Net::stBlockedSec()) return;
+  if (Net::requestPresence(slot, dv.name, dv.presId)) presNextMs[slot] = now + presItvSec(r, now) * 1000UL;
 }
 
 // ---------------------------------------------------------------- 귀가 기록 (Trace)

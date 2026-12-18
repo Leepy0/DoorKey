@@ -169,7 +169,8 @@ GitHub Actions(`.github/workflows/android.yml`)가 서명된 APK를 빌드해 **
 - 비워 두면 그 사람은 블루투스만으로 판단합니다.
 
 동작
-- 미감지 중에는 30초마다, 그 외에는 5분마다 `GET /v1/devices/{ID}/components/main/capabilities/presenceSensor/status`를 조회합니다. 값이 바뀌면 로그에 남깁니다.
+- 미감지 처음 10분은 1분마다, 그 뒤 5분마다, 집·외출이 확정된 동안은 1시간마다 `GET /v1/devices/{ID}/components/main/capabilities/presenceSensor/status`를 조회합니다(귀가 후 '집' 대기 중에는 10초). 값이 바뀌면 로그에 남깁니다.
+- SmartThings API는 계정당 호출 한도가 있습니다. 402(한도 초과)를 받으면 1시간, 429면 2분 동안 위치·잠금 상태 조회를 멈추고 처음 한 번 ntfy로 알립니다. 문 열기·연결 확인은 멈추지 않습니다. 오늘·어제 호출 수는 SmartThings 탭에 나옵니다.
 - 미감지가 된 뒤 조회에서 `not present`가 **2회 연속** 나오면 외출로 바꿉니다. 경계에서 한 번 튀는 값은 무시됩니다.
 - 그 '외출'의 시작 시각(SmartThings timestamp)이 블루투스 마지막 감지보다 10분 넘게 앞서면 예전 외출로 보고 무시합니다. 귀가 후 SmartThings 반영이 늦어 남아 있는 경우를 거르기 위해서입니다. 부팅 직후·수동 전환은 시작 시각을 모르므로 이 검사를 건너뜁니다.
 - 미감지가 된 뒤 3분 넘게 조회가 성공하지 못하면(인증 만료, ID 오류, 네트워크) **외출로 바꾸지 않습니다.** 귀가해도 문이 열리지 않으며 알림을 한 번 보냅니다. "SmartThings를 조회하지 못하면 블루투스만으로 판단"을 켜면 그동안은 이탈 기준 신호로 판단합니다.
