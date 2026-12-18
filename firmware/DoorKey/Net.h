@@ -36,7 +36,13 @@ struct Status {
   char lastError[128];
   uint32_t checkAtMs;      // 마지막 연결 확인 시각
   int checkCode;
-  char checkBody[160];
+  char checkBody[320];
+  // 호출 한도
+  uint32_t stCallsToday;   // 오늘 SmartThings API 호출 수 (토큰 갱신 포함, 실패도 셈)
+  uint32_t stCallsYday;    // 어제 (이번 부팅 중 날이 바뀐 경우만, 0 = 모름)
+  uint32_t blockSec;       // 402·429로 주기 조회를 멈춘 남은 시간 (0 = 안 멈춤)
+  int blockCode;
+  char blockMsg[160];      // 그때 응답 (code: message)
   // Heartbeat
   uint32_t hbAtMs;         // 마지막 전송 시각 (0 = 없음)
   int hbCode;              // 마지막 HTTP 코드
@@ -61,7 +67,7 @@ struct Pres {
   uint32_t awaySince;    // 그때 SmartThings가 알려준 외출 시작 시각 (epoch)
   uint8_t awayRun;       // '외출'이 연속으로 나온 조회 횟수 (경계에서 튀는 값 거르기용)
   int code;              // 마지막 HTTP 코드
-  char err[96];          // 마지막 조회 오류 (성공하면 빈 문자열)
+  char err[160];         // 마지막 조회 오류 (성공하면 빈 문자열)
 };
 
 void begin();
@@ -92,5 +98,7 @@ void loopAlive();
 uint32_t taskAliveMs();  // net 태스크가 마지막으로 큐를 확인한 시각 (millis)
 bool isAnyAway();  // loop 태스크가 돌 때마다 부른다. 1분 넘게 안 불리면 heartbeat를 보내지 않는다 (멈춤을 알리게)
 Status status();
+// 402·429로 주기 호출을 멈춘 남은 초 (0 = 안 멈춤). 위치·잠금 상태 조회는 이 동안 하지 않는다
+uint32_t stBlockedSec();
 
 }  // namespace Net

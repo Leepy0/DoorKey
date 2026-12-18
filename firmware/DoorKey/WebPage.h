@@ -330,12 +330,13 @@ function renderSt(){const s=S.st;$("stState").innerHTML=[
  ["인증",s.broken?"만료됨 — 아래 2번에서 다시 인증":(s.hasToken?"완료":"아직 안 함")],
  ["액세스 토큰 만료",s.expIn<0?"—":dur(s.expIn)+" 후"],["마지막 갱신",s.refAgo<0?"이번 부팅엔 없음":ago(s.refAgo)+" (HTTP "+s.refCode+")"],
  ["연결 유지",(s.warm?"연결됨":"끊김")+` · 연결 ${s.warmN}회 · 평균 유지 ${s.warmLife}초 · TLS ${s.tls}ms`],
+ ["API 호출",(s.calls?`오늘 ${s.calls.today}회`+(s.calls.yday?` · 어제 ${s.calls.yday}회`:""):"—")+(s.calls&&s.calls.block?`<br><b class="c-bad">HTTP ${s.calls.blockCode} 한도 초과 — 주기 조회 ${dur(s.calls.block)} 쉼</b><br><span class="mono">${esc(s.calls.blockMsg)}</span>`:"")],
  ["연결 확인",s.check.code?`HTTP ${s.check.code} · ${ago(s.check.ago)}`:"아직 안 함"],["",`<span class="mono">${esc(s.check.body)}</span>`],
  ["인증서 확인",s.tlsFailed?'<b class="c-bad">실패 — 연결 거부 중 (가로채기 의심 또는 인증서 변경)</b>':s.tlsPin?'<span class="c-ok">확인됨</span>':s.tlsInsecure?'<span class="c-warn">내장 목록으로 확인 못 함 — 확인 없이 연결 중</span>':"아직 연결 안 함"],
  ["오류",esc(s.err)||"—"]].map(([k,v])=>`<div>${k}</div><div>${v}</div>`).join("");renderPres()}
 
 // SmartThings 폰 위치
-const PRES_STALE=180,UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const PRES_STALE=3900,UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function fmtT(e){if(!e)return"";const t=new Date(e*1000),p=n=>String(n).padStart(2,"0");return`${p(t.getMonth()+1)}-${p(t.getDate())} ${p(t.getHours())}:${p(t.getMinutes())}`}
 // SmartThings 탭의 ID 칸 아래 한 줄: 조회 결과
 function presText(d){const p=d.pres;

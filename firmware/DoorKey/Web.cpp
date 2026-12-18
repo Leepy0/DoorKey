@@ -211,6 +211,12 @@ static void hStatus() {
   ck["code"] = ns.checkCode;
   ck["ago"] = agoSec(ns.checkAtMs);
   ck["body"] = ns.checkBody;
+  JsonObject ca = st["calls"].to<JsonObject>();
+  ca["today"] = ns.stCallsToday;
+  ca["yday"] = ns.stCallsYday;
+  ca["block"] = ns.blockSec;
+  ca["blockCode"] = ns.blockCode;
+  ca["blockMsg"] = ns.blockMsg;
   JsonObject hb = st["hb"].to<JsonObject>();
   hb["on"] = !Store::hbUrl().isEmpty();
   hb["ago"] = agoSec(ns.hbAtMs);

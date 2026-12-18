@@ -6,7 +6,7 @@
 // - 공장 초기화: 웹 UI > 시스템 > 설정 초기화
 // ============================================================================
 
-#define FW_VERSION "1.0.16"
+#define FW_VERSION "1.0.17"
 
 // ---- Wi-Fi (비워두면 설정용 AP로 부팅, ESP32는 2.4GHz만 접속 가능) ----
 #define DEFAULT_WIFI_SSID ""
@@ -44,8 +44,11 @@
 #define DEFAULT_ST_REDIRECT   "https://httpbin.org/get"
 
 // ---- SmartThings 폰 위치로 외출 확인 (기기별 위치 기기 ID를 넣었을 때만) ----
-#define PRES_POLL_FAST_SEC 30   // 미감지(외출 확인 중) 조회 주기
-#define PRES_POLL_SLOW_SEC 300  // 그 외 조회 주기 (화면 표시용)
+// SmartThings API는 계정당 호출 한도가 있다(유료 플랜 월 10만 회). 하루 호출 수는 웹 UI SmartThings 탭에 나온다
+#define PRES_POLL_FAST_SEC   60    // 미감지(외출 확인 중) 처음 PRES_FAST_FOR_SEC 동안 조회 주기
+#define PRES_FAST_FOR_SEC    600
+#define PRES_POLL_UNSEEN_SEC 300   // 그 뒤 미감지 조회 주기
+#define PRES_POLL_SLOW_SEC   3600  // 집·외출 확정 상태 조회 주기 (화면 표시용)
 #define PRES_CONFIRM_N     2    // '외출'이 이 횟수만큼 연속으로 나와야 외출로 확정 (경계에서 튀는 값 거르기)
 #define PRES_STALE_SEC     180  // 미감지 시작 후 이 시간 넘게 조회 성공이 없으면 '조회 안 됨'
 #define PRES_EARLY_SEC     600  // SmartThings 외출 시각이 BLE 마지막 감지보다 이만큼 앞서도 이번 외출로 인정
