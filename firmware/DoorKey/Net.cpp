@@ -163,7 +163,7 @@ static String errText(const String& resp, size_t maxLen) {
   JsonDocument doc;
   String out;
   if (!deserializeJson(doc, resp)) {
-    JsonVariant e = doc["error"].is<JsonObject>() ? doc["error"] : doc.as<JsonVariant>();
+    JsonVariant e = doc["error"].is<JsonObject>() ? doc["error"].as<JsonVariant>() : doc.as<JsonVariant>();
     const char* c = e["code"] | "";
     const char* m = e["message"] | "";
     if (*c) out = c;
