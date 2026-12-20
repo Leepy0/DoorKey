@@ -25,7 +25,7 @@ export async function buildReport(db: D1Database, days: number): Promise<string>
   const to = now();
   const from = to - days * 86400;
   const evs = await eventsSince(db, from, [
-    "arrive", "label", "boot", "heap_reboot", "stale", "beacon_stale", "tag_reject", "stblock",
+    "arrive", "label", "boot", "heap_reboot", "stale", "beacon_stale", "tag_reject", "stblock", "stcalls",
   ]);
   const by = (ev: string) => evs.filter((e) => e.ev === ev);
 
@@ -83,6 +83,9 @@ export async function buildReport(db: D1Database, days: number): Promise<string>
   cnt("tag_reject", "시간 코드 거부");
   cnt("stblock", "ST 한도");
   if (inc.length) L.push(`- 장애: ${inc.join(" · ")}`);
+  // 펌웨어 1.0.18부터 calls에 전날 호출 수 (이전 버전은 값이 순번에 덮여 없음)
+  const calls = by("stcalls").map((e) => Number(e.data.calls)).filter((n) => n > 0);
+  if (calls.length) L.push(`- ESP SmartThings 호출 하루 평균 ${Math.round(calls.reduce((a, b) => a + b, 0) / calls.length).toLocaleString("en-US")}회 (${calls.length}일)`);
   if (failed.length) {
     L.push("열기 실패:");
     for (const e of failed.slice(-5)) L.push(`  ${kst(e.ts)} ${e.who ?? ""} HTTP ${e.data.unlock?.code ?? "응답 없음"}`);
@@ -113,5 +116,19 @@ export async function buildStatus(db: D1Database): Promise<string> {
   const boot = evs.find((e) => e.ev === "boot");
   if (boot) L.push(`- ESP 마지막 부팅: ${kst(boot.ts)} (v${boot.data.fw ?? "?"})`);
   L.push("기록은 외출 중엔 미뤄 올라와서 몇 분~십여 분 늦을 수 있어요. ESP에 바로 물으려면 /esp status");
+  return L.join("\n");
+}
+
+// /esp status 즉시 답: 봇이 알고 있는 ESP 마지막 소식
+export async function buildEspStatus(db: D1Database, seen: any, status: any): Promise<string> {
+  const L: string[] = [];
+  const ago = (ts: number) => {
+    const m = Math.round((now() - ts) / 60);
+    return m < 1 ? "방금" : m < 60 ? `${m}분 전` : m < 48 * 60 ? `${Math.round(m / 60)}시간 전` : `${Math.round(m / 1440)}일 전`;
+  };
+  L.push(seen?.ts ? `- 마지막 소식: ${ago(seen.ts)} (${seen.via})` : "- 마지막 소식: 아직 없음");
+  if (status?.ts) L.push(`- 마지막 상태 답 (${ago(status.ts)}): ${status.msg}`);
+  const boot = (await lastEvents(db, ["boot"], 1))[0];
+  if (boot) L.push(`- 마지막 부팅: ${kst(boot.ts)} (v${boot.data.fw ?? "?"})`);
   return L.join("\n");
 }

@@ -1,7 +1,7 @@
 // ESP 알림 받기: ESP는 알림 URL이 ntfy 토픽이라고 생각하고 보낸다 (펌웨어 Net.cpp sendNotify / sendNotifyLabel)
 //   일반 알림: POST /ntfy/<NTFY_PATH>  본문 = 글, 헤더 Title / Click / Authorization
 //   귀가 평가: POST /ntfy  JSON {topic: NTFY_PATH, title, message, tags, actions:[{label, body:"label <ep> <kind>"}]}
-import { type Env, bearer, fixUrl, safeEqual, text } from "./env";
+import { type Env, bearer, fixUrl, now, safeEqual, text } from "./env";
 import { broadcast, type Button } from "./telegram";
 import { addEvent, kvPut } from "./store";
 
@@ -26,6 +26,7 @@ export async function handleNtfyText(env: Env, req: Request, topic: string, ctx:
   const ok = (await broadcast(env, title === "DoorKey" ? body : `${title}\n${body}`)).length > 0;
   if (!ok) await fallback(env, title, msg);
   ctx.waitUntil(addEvent(env.DB, "ntfy", { title, msg }).catch(() => {}));
+  ctx.waitUntil(espSeen(env.DB, "알림", /^DoorKey \S+ · .*가동/.test(msg) ? msg : undefined).catch(() => {}));
   return ok || env.NTFY_FALLBACK_URL ? ntfyOk() : text("telegram failed", 502);
 }
 
@@ -66,7 +67,14 @@ export async function handleNtfyJson(env: Env, req: Request, ctx: ExecutionConte
     const opened = row.some((b) => b.callback_data?.endsWith(" early"));
     ctx.waitUntil(addEvent(env.DB, "arrive_rt", { ep, opened, msg }).catch(() => {}));
   }
+  ctx.waitUntil(espSeen(env.DB, "귀가 알림").catch(() => {}));
   return ok || env.NTFY_FALLBACK_URL ? ntfyOk() : text("telegram failed", 502);
+}
+
+// ESP에게서 마지막으로 소식이 온 시각 (/esp status 즉시 답용). status 답이면 그 글도 기억
+export async function espSeen(db: D1Database, via: string, statusMsg?: string): Promise<void> {
+  await kvPut(db, "esp_seen", JSON.stringify({ ts: now(), via }));
+  if (statusMsg) await kvPut(db, "esp_status", JSON.stringify({ ts: now(), msg: statusMsg }));
 }
 
 async function fallback(env: Env, title: string, msg: string): Promise<void> {
@@ -83,7 +91,7 @@ async function fallback(env: Env, title: string, msg: string): Promise<void> {
 // 마지막 명령 전송 실패 이유 (텔레그램 답에 보여 준다)
 export let lastCmdError = "";
 
-// ESP 명령 토픽에 한 줄 올린다 (ESP가 2분마다 읽음)
+// ESP 명령 토픽에 한 줄 올린다 (ESP가 15초~1분마다 읽음)
 export async function publishCmd(env: Env, cmd: string): Promise<boolean> {
   const url = fixUrl(env.NTFY_CMD_URL);
   if (!url) {

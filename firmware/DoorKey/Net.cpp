@@ -194,7 +194,7 @@ static void countCall() {
   if (roll) {
     JsonDocument tr;
     tr["ev"] = "stcalls";
-    tr["n"] = yesterday;  // 전날 SmartThings API 호출 수
+    tr["calls"] = yesterday;  // 전날 SmartThings API 호출 수 ("n"은 Trace 순번이 덮어쓰므로 다른 이름)
     Trace::add(tr);
     Log::printf("SmartThings API 호출 어제 %lu회", (unsigned long)yesterday);
   }
@@ -944,6 +944,7 @@ static void heartbeatLoop() {
 // ---------------------------------------------------------------- ntfy 명령 토픽
 
 static uint32_t nextCmdMs = 0;
+static uint32_t cmdPollMs() { return (anyAway ? CMD_POLL_AWAY_SEC : CMD_POLL_SEC) * 1000UL; }
 
 static void setCmdLast(const char* s) {
   SLock l;
@@ -1017,7 +1018,7 @@ static void pollCmd() {
   if (url.isEmpty()) return;
   String since = Store::cmdSince();
   if (url.endsWith("/")) url.remove(url.length() - 1);
-  // 처음(ID 없음)엔 최근 10분치. 확인 주기(2분)보다 넉넉해야 그 사이에 온 메시지를 놓치지 않는다.
+  // 처음(ID 없음)엔 최근 10분치. 확인 주기(15초~1분)보다 넉넉해야 그 사이에 온 메시지를 놓치지 않는다.
   // 한 번 처리하면 그 ID부터 읽으므로 같은 명령이 두 번 실행되지는 않는다
   url += "/json?poll=1&since=" + (since.isEmpty() ? String("10m") : since);
 
@@ -1093,7 +1094,7 @@ static void pollCmd() {
 
 static void cmdLoop() {
   if ((int32_t)(millis() - nextCmdMs) < 0) return;
-  nextCmdMs = millis() + CMD_POLL_SEC * 1000UL;
+  nextCmdMs = millis() + cmdPollMs();
   pollCmd();
 }
 
@@ -1180,7 +1181,7 @@ static void handle(const Job& j) {
       break;
     case JobType::CmdPoll:
       pollCmd();
-      nextCmdMs = millis() + CMD_POLL_SEC * 1000UL;
+      nextCmdMs = millis() + cmdPollMs();
       break;
     case JobType::NotifyLabel: sendNotifyLabel(j.text, j.who, j.slot != 0); break;
     case JobType::TraceUpload: Trace::uploadLoop(true); break;

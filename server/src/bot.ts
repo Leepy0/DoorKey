@@ -3,13 +3,14 @@ import { type Env, safeEqual, text } from "./env";
 import { broadcast, chatIds, reply, tg, type Sent } from "./telegram";
 import { publishCmd, KIND_KO, lastCmdError } from "./ntfy";
 import { addEvent, kvGet, kvPut, kvTake } from "./store";
-import { buildReport, buildStatus } from "./report";
+import { buildEspStatus, buildReport, buildStatus } from "./report";
 
 const HELP = [
   "DoorKey 집사 봇",
   "/status 누가 집에 있는지, ESP 마지막 부팅",
   "/report [일수] 귀가 기록 요약 (기본 7일)",
-  "/esp status|check ESP에 상태·업데이트 확인 요청 (답은 2분 안에)",
+  "/esp status 봇이 아는 ESP 소식을 바로 + ESP에게도 확인 (15초~1분)",
+  "/esp check 새 펌웨어 확인",
   "/esp update|reboot 확인 버튼을 누르면 실행",
   "매주 월요일 09:00에 지난주 귀가 리포트를 보냅니다.",
 ].join("\n");
@@ -71,9 +72,17 @@ async function onMessage(env: Env, m: any): Promise<void> {
     }
     case "/esp": {
       const sub = (args[0] || "status").toLowerCase();
-      if (sub === "status" || sub === "check") {
+      if (sub === "status") {
+        // 봇이 아는 것으로 바로 답하고, 최신 상태는 ESP에게도 물어본다
+        const [seen, st] = await Promise.all([kvGet(env.DB, "esp_seen"), kvGet(env.DB, "esp_status")]);
+        const ok = await publishCmd(env, "status");
+        const head = await buildEspStatus(env.DB, seen ? JSON.parse(seen) : null, st ? JSON.parse(st) : null);
+        await reply(env, chatId, `ESP 상태\n${head}\n${ok ? "ESP에도 물어봤어요 — 보통 15초(외출 중 1분) 안에 답이 옵니다." : `ESP 명령 전송 실패 — ${lastCmdError}`}`);
+        return;
+      }
+      if (sub === "check") {
         const ok = await publishCmd(env, sub);
-        await reply(env, chatId, ok ? `ESP에 '${sub}' 보냄 — 2분 안에 답이 옵니다.` : `ESP 명령 전송 실패 — ${lastCmdError}`);
+        await reply(env, chatId, ok ? "ESP에 업데이트 확인을 보냈어요 — 보통 15초(외출 중 1분) 안에 답이 옵니다." : `ESP 명령 전송 실패 — ${lastCmdError}`);
         return;
       }
       if (CONFIRM[sub]) {
@@ -117,7 +126,7 @@ async function onCallback(env: Env, q: any): Promise<void> {
       note = `→ 평가: ${already}`;
     } else {
       const ok = await publishCmd(env, `label ${a} ${b}`);
-      answer = ok ? "기록 요청함 (2분 안에 ESP 반영)" : `전송 실패: ${lastCmdError}`.slice(0, 190);
+      answer = ok ? "기록 요청함 (1분 안에 ESP 반영)" : `전송 실패: ${lastCmdError}`.slice(0, 190);
       if (ok) {
         const done = `${KIND_KO[b] ?? b} (${who(q.from)})`;
         note = `→ 평가: ${done}`;
@@ -147,7 +156,7 @@ async function onCallback(env: Env, q: any): Promise<void> {
       if (job.esp && CONFIRM[job.esp]) {
         const ok = await publishCmd(env, job.esp);
         answer = ok ? "보냄" : "전송 실패";
-        note = ok ? `→ ESP에 '${job.esp}' 보냄 (2분 안에 실행)` : `→ 전송 실패: ${lastCmdError}`;
+        note = ok ? `→ ESP에 '${job.esp}' 보냄 (1분 안에 실행)` : `→ 전송 실패: ${lastCmdError}`;
         await addEvent(env.DB, "esp_cmd", { cmd: job.esp, ok }, who(q.from));
       }
     }

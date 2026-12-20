@@ -5,6 +5,7 @@
 // 없으면 Worker가 날짜별 받은 크기를 직접 관리한다.
 import { type Env, fixUrl, safeEqual, text } from "./env";
 import { addEvents, setTraceSize, traceSize, type EventRow } from "./store";
+import { espSeen } from "./ntfy";
 
 // 리포트·상태에 쓰는 것만 D1에 둔다 (나머지는 Drive 원본에만)
 const KEEP = new Set([
@@ -58,6 +59,7 @@ export async function handleTrace(env: Env, req: Request, url: URL): Promise<Res
 
   // 같은 조각이 다시 와도 (boot, n)이 같아 두 번 저장되지 않는다
   if (accepted) await addEvents(env.DB, extract(new TextDecoder().decode(body)));
+  await espSeen(env.DB, "기록 업로드");
   return text(reply);
 }
 

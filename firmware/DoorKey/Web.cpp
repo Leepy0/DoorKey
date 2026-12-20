@@ -515,7 +515,7 @@ static void hCmd() {
   if (u.length() && u == Store::ntfyUrl()) return fail("알림 토픽과 같으면 안 됩니다 — 알림 메시지를 명령으로 읽게 됩니다");
   Store::setCmdUrl(u);
   if (u.length()) Net::requestCmdPoll();
-  ok(u.length() ? "저장됨 — 2분마다 확인합니다" : "저장됨 — 명령 수신 끔");
+  ok(u.length() ? "저장됨 — 15초마다 확인합니다 (외출 중엔 1분)" : "저장됨 — 명령 수신 끔");
 }
 
 static void hTrace() {

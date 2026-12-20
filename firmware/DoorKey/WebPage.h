@@ -201,7 +201,7 @@ dialog .row button{flex:1}
    <div class="row mt"><button class="b" onclick="saveHb(this)">저장</button></div></div>
   <div class="card"><h2>ntfy로 명령 받기</h2>
    <label>명령 토픽 URL</label><input id="cmd" class="mono" placeholder="https://ntfy.sh/내-비밀-명령-토픽">
-   <div class="help">이 토픽에 <b>update</b>(새 버전 설치), <b>check</b>(확인만), <b>status</b>, <b>reboot</b>를 보내면 2분 안에 실행하고 결과를 알림 토픽으로 답합니다. 알림 토픽과 다른, 추측하기 어려운 이름을 쓰세요. 토픽을 아는 사람은 누구나 보낼 수 있으므로 문 열기 명령은 없습니다.</div>
+   <div class="help">이 토픽에 <b>update</b>(새 버전 설치), <b>check</b>(확인만), <b>status</b>, <b>reboot</b>를 보내면 15초(외출 중엔 1분) 안에 실행하고 결과를 알림 토픽으로 답합니다. 알림 토픽과 다른, 추측하기 어려운 이름을 쓰세요. 토픽을 아는 사람은 누구나 보낼 수 있으므로 문 열기 명령은 없습니다.</div>
    <div id="cmdState" class="mute small mt"></div>
    <div class="row mt"><button class="b" onclick="saveCmd(this)">저장</button></div></div>
   <div class="card"><h2>귀가 기록 (Google Drive)</h2>

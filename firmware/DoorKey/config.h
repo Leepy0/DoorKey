@@ -6,7 +6,7 @@
 // - 공장 초기화: 웹 UI > 시스템 > 설정 초기화
 // ============================================================================
 
-#define FW_VERSION "1.0.17"
+#define FW_VERSION "1.0.18"
 
 // ---- Wi-Fi (비워두면 설정용 AP로 부팅, ESP32는 2.4GHz만 접속 가능) ----
 #define DEFAULT_WIFI_SSID ""
@@ -57,7 +57,8 @@
 #define HB_INTERVAL_SEC 300  // 5분. healthchecks.io 체크의 Period를 5분, Grace를 5~10분으로
 
 // ---- ntfy 명령 토픽 (update / check / reboot 메시지를 받아 실행) ----
-#define CMD_POLL_SEC 120  // 새 메시지 확인 주기
+#define CMD_POLL_SEC      15  // 새 메시지 확인 주기 (텔레그램 봇 명령이 빨리 닿게). 매번 연결을 잠깐 여닫으므로 상시 메모리 부담은 없다
+#define CMD_POLL_AWAY_SEC 60  // 외출 중인 사람이 있을 때 (SmartThings 연결을 유지 중이라 TLS 두 개가 겹치는 일을 줄인다)
 
 // ---- 펌웨어 업데이트 (GitHub Releases, 서명 확인 후 웹 UI에서 설치) ----
 #define OTA_REPO         "Leepy0/DoorKey"

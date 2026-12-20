@@ -205,7 +205,7 @@ GitHub Actions(`.github/workflows/android.yml`)가 서명된 APK를 빌드해 **
 
 **ntfy로 명령 보내기**: 웹 UI에 들어가지 않고 폰에서 업데이트를 시작할 수 있습니다.
 1. 알림 토픽과 다른, 추측하기 어려운 토픽 이름을 하나 더 정합니다. 웹 UI › 시스템 › ntfy로 명령 받기에 `https://ntfy.sh/그-토픽`을 넣고 저장합니다.
-2. ntfy 앱에서 그 토픽을 구독하고 메시지를 보냅니다. DoorKey가 2분마다 새 메시지를 읽어 실행하고, 결과는 알림 토픽으로 답합니다.
+2. ntfy 앱에서 그 토픽을 구독하고 메시지를 보냅니다. DoorKey가 15초마다(외출 중인 사람이 있으면 1분마다) 새 메시지를 읽어 실행하고, 결과는 알림 토픽으로 답합니다.
    - `update` — 새 버전이 있으면 바로 설치 (서명 검증 거침), 끝나면 재부팅
    - `check` — 새 버전이 있는지만 답함
    - `status` — 버전·IP·Wi-Fi 세기·가동 시간
@@ -265,7 +265,7 @@ GitHub Actions(`.github/workflows/android.yml`)가 서명된 APK를 빌드해 **
 
 **평가 버튼** (설정 › 기타 › 귀가 평가 알림)
 - 열었을 때: 일찍 / 정상 / 늦음. 열지 않았을 때(짧은 외출, SmartThings 위치가 '집' 등): 열렸어야 함 / 안 연 게 맞음
-- 버튼을 누르면 ntfy **명령 토픽**에 `label <id> <값>`이 올라가고 2분 안에 기록됩니다. 알림 URL과 명령 토픽이 둘 다 있어야 버튼이 붙습니다.
+- 버튼을 누르면 ntfy **명령 토픽**에 `label <id> <값>`이 올라가고 1분 안에 기록됩니다. 알림 URL과 명령 토픽이 둘 다 있어야 버튼이 붙습니다.
 
 **Google Drive로 올리기** (선택, 한 번만)
 1. [script.google.com](https://script.google.com) › 새 프로젝트 › `tools/apps-script/Code.gs` 내용을 붙여넣고 저장
