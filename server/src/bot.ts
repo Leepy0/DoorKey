@@ -4,7 +4,7 @@ import { broadcast, chatIds, reply, tg, type Sent } from "./telegram";
 import { publishCmd, KIND_KO, lastCmdError } from "./ntfy";
 import { addEvent, kvGet, kvPut, kvTake } from "./store";
 import { buildEspStatus, buildReport, buildStatus } from "./report";
-import { askClaude, monthlyCost } from "./claude";
+import { askClaude, caps, dailyCost, monthlyCost } from "./claude";
 import { buildStDevices, describe, stRun, type StJob } from "./st";
 
 const HELP = [
@@ -15,7 +15,7 @@ const HELP = [
   "/esp check 새 펌웨어 확인",
   "/esp update|reboot 확인 버튼을 누르면 실행",
   "/st SmartThings 기기 목록",
-  "/usage 이번 달 자연어(Claude) 사용 금액",
+  "/usage 오늘·이번 달 자연어(Claude) 사용 금액",
   "명령 말고 그냥 말로 물어봐도 돼요 (예: 오늘 누가 들어왔어?, ESP 재부팅해 줘)",
   "매주 월요일 09:00에 지난주 귀가 리포트를 보냅니다.",
 ].join("\n");
@@ -105,8 +105,8 @@ async function onMessage(env: Env, m: any): Promise<void> {
       await reply(env, chatId, await buildStDevices(env));
       return;
     case "/usage": {
-      const cap = parseFloat(env.CLAUDE_MONTHLY_USD || "") || 5;
-      await reply(env, chatId, `이번 달 자연어 사용: $${(await monthlyCost(env)).toFixed(4)} / 한도 $${cap}`);
+      const c = caps(env);
+      await reply(env, chatId, `자연어(Claude) 사용\n- 오늘: $${(await dailyCost(env)).toFixed(4)} / 한도 $${c.day}\n- 이번 달: $${(await monthlyCost(env)).toFixed(4)} / 한도 $${c.month}`);
       return;
     }
     default: {

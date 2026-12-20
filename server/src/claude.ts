@@ -15,7 +15,8 @@ const PRICE_OUT = 0.5;
 const MAX_STEPS = 6; // 도구 왕복 최대 횟수
 const HISTORY_TURNS = 6; // 기억할 대화 (질문+답 쌍)
 const HISTORY_TTL = 3600; // 1시간 지나면 대화 맥락 잊음
-const DEFAULT_MONTHLY_USD = 5;
+const DEFAULT_DAILY_USD = 5; // KST 자정 기준
+const DEFAULT_MONTHLY_USD = 100;
 
 const SYSTEM = `너는 한 가정의 텔레그램 집사 봇 "DoorKey"다. 가족이 한국어로 묻는다.
 집 현관은 ESP32가 휴대폰 블루투스로 귀가를 감지해 SmartThings 도어락을 연다. 너는 그 기록을 보고 답하고, 정해진 ESP 관리 명령만 보낼 수 있다.
@@ -111,7 +112,19 @@ export interface Ctx {
 
 type Turn = { q: string; a: string };
 
-const costKey = () => `claude_cost:${new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 7)}`;
+const kstDate = () => new Date(Date.now() + 9 * 3600e3).toISOString();
+const costKey = () => `claude_cost:${kstDate().slice(0, 7)}`;
+const dayKey = () => `claude_cost_d:${kstDate().slice(0, 10)}`;
+
+export function caps(env: Env): { day: number; month: number } {
+  return {
+    day: parseFloat(env.CLAUDE_DAILY_USD || "") || DEFAULT_DAILY_USD,
+    month: parseFloat(env.CLAUDE_MONTHLY_USD || "") || DEFAULT_MONTHLY_USD,
+  };
+}
+export async function dailyCost(env: Env): Promise<number> {
+  return parseFloat((await kvGet(env.DB, dayKey())) || "0") || 0;
+}
 
 export async function monthlyCost(env: Env): Promise<number> {
   return parseFloat((await kvGet(env.DB, costKey())) || "0") || 0;
@@ -119,9 +132,11 @@ export async function monthlyCost(env: Env): Promise<number> {
 
 export async function askClaude(env: Env, ctx: Ctx, question: string): Promise<string> {
   if (!env.ANTHROPIC_API_KEY) return "자연어 기능이 꺼져 있어요 (ANTHROPIC_API_KEY 비밀값 없음). /help 의 명령은 쓸 수 있어요.";
-  const cap = parseFloat(env.CLAUDE_MONTHLY_USD || "") || DEFAULT_MONTHLY_USD;
+  const cap = caps(env);
   let spent = await monthlyCost(env);
-  if (spent >= cap) return `이번 달 자연어 사용 한도($${cap})를 다 썼어요. /help 의 명령은 계속 쓸 수 있어요.`;
+  let today = await dailyCost(env);
+  if (today >= cap.day) return `오늘 자연어 사용 한도($${cap.day})를 다 썼어요. 자정에 풀려요. /help 의 명령은 계속 쓸 수 있어요.`;
+  if (spent >= cap.month) return `이번 달 자연어 사용 한도($${cap.month})를 다 썼어요. /help 의 명령은 계속 쓸 수 있어요.`;
 
   const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY.trim(), baseURL: env.ANTHROPIC_BASE_URL || undefined, maxRetries: 1, timeout: 20_000 });
   // chat2: 실행 기록이 없던 옛 대화는 버림
@@ -189,7 +204,9 @@ export async function askClaude(env: Env, ctx: Ctx, question: string): Promise<s
   const cost = (usedIn * PRICE_IN + usedOut * PRICE_OUT) / 1e6;
   if (cost > 0) {
     spent += cost;
+    today += cost;
     await kvPut(env.DB, costKey(), spent.toFixed(6), 40 * 86400);
+    await kvPut(env.DB, dayKey(), today.toFixed(6), 2 * 86400);
   }
   if (!answer) answer = "(답이 비었어요)";
   const log = actions.length ? `\n[실행 기록 — 시스템이 남김, 실제로 실행됨]\n${actions.join("\n")}` : "";

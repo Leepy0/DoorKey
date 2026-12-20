@@ -28,5 +28,5 @@ crons = ["0 0 * * MON"]
 #   APPS_SCRIPT_URL  기존 Apps Script 웹 앱 URL (k 없이). 있으면 기록 원본을 그대로 넘겨 Drive 보관 유지
 #   NTFY_FALLBACK_URL  텔레그램 전송 실패 시 대신 보낼 ntfy 토픽 URL (선택)
 #   ANTHROPIC_API_KEY  Claude API 키 (자연어 명령, 없으면 꺼짐)
-#   CLAUDE_MONTHLY_USD 자연어 월 한도 USD (선택, 기본 5)
+#   CLAUDE_DAILY_USD / CLAUDE_MONTHLY_USD 자연어 한도 USD (선택, 기본 하루 5 · 한 달 100)
 #   ST_CLIENT_ID / ST_CLIENT_SECRET  봇 전용 SmartThings OAuth 앱 (Redirect URI = https://<worker>/st/callback)
