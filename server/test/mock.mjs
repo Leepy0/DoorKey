@@ -18,9 +18,10 @@ http.createServer((req, res) => {
       res.writeHead(302, { Location: "http://127.0.0.1:9999/asr?t=" + encodeURIComponent(out) }); res.end(); return;
     }
     if (u.pathname === "/v1/devices") {
-      const mk = (id, label, caps) => ({ deviceId: id, label, components: [{ id: "main", capabilities: caps.map((c) => ({ id: c })) }] });
-      res.end(JSON.stringify({ items: [mk("d1", "복도등", ["switch"]), mk("d2", "도어락 스위치", ["switch"]), mk("d3", "로윤 히터", ["switch", "powerMeter"]), mk("d4", "커튼", ["windowShade"]), mk("d5", "커튼", ["windowShade"]), mk("d6", "거실 에어컨", ["switch", "airConditionerMode", "thermostatCoolingSetpoint"])] })); return;
+      const mk = (id, label, caps, roomId = "r1") => ({ deviceId: id, label, locationId: "L1", roomId, components: [{ id: "main", capabilities: caps.map((c) => ({ id: c })) }] });
+      res.end(JSON.stringify({ items: [mk("d1", "복도등", ["switch"]), mk("d2", "도어락 스위치", ["switch"]), mk("d3", "로윤 히터", ["switch", "powerMeter"]), mk("d4", "커튼", ["windowShade"]), mk("d5", "커튼", ["windowShade"], "r2"), mk("d6", "거실 에어컨", ["switch", "airConditionerMode", "thermostatCoolingSetpoint"])] })); return;
     }
+    if (u.pathname === "/v1/locations/L1/rooms") { res.end(JSON.stringify({ items: [{ roomId: "r1", name: "거실" }, { roomId: "r2", name: "안방" }] })); return; }
     if (u.pathname.startsWith("/v1/devices/")) { res.end("{}"); return; }
     if (u.pathname === "/v1/messages") {
       // 가짜 Claude: 도구 결과가 없으면 질문에 따라 도구를 부르고, 있으면 그 결과로 답한다

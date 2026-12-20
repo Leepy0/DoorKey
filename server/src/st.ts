@@ -5,7 +5,8 @@ import { type Env, now, safeEqual, text } from "./env";
 import { kvGet, kvPut, kvTake } from "./store";
 
 let API = "https://api.smartthings.com";
-const SCOPE = "r:devices:* x:devices:*";
+// r:locations:* 는 방 이름 조회용 (콘솔 앱 Scopes에도 있어야 함)
+const SCOPE = "r:devices:* x:devices:* r:locations:*";
 const TOK = "st_tokens";
 
 type Tokens = { access: string; refresh: string; exp: number };
@@ -126,30 +127,49 @@ async function deviceCount(env: Env): Promise<number | null> {
 
 // /st : 기기 목록 (이름 · 방 · 주요 기능)
 export async function buildStDevices(env: Env): Promise<string> {
-  const r = await stGet(env, "/v1/devices");
-  if (!r.ok) return `SmartThings 기기 목록 실패 — ${r.err}${r.status === 0 ? "\n연결: /st/login?k=<TG_SECRET> 주소를 폰 브라우저로 여세요." : ""}`;
-  const items: any[] = r.json?.items ?? [];
-  if (!items.length) return "SmartThings 기기가 0개예요 (로그인 때 고른 위치에 기기가 없거나 권한 없음).";
-  const lines = items.map((d) => {
-    const caps = (d.components?.[0]?.capabilities ?? []).map((c: any) => c.id).filter((c: string) => !/^(healthCheck|refresh|execute|ocf|custom\.|samsungce\.(softwareUpdate|driverVersion))/.test(c));
-    return `- ${d.label || d.name} · ${caps.slice(0, 6).join(", ") || "기능 정보 없음"}`;
-  });
-  return `SmartThings 기기 ${items.length}개 (이번 달 봇 ST 호출 ${await stCalls(env)}회)\n${lines.join("\n")}`.slice(0, 3900);
+  const l = await deviceList(env, true);
+  if (!l.items) return `SmartThings 기기 목록 실패 — ${l.err}${/로그인 안 됨/.test(l.err || "") ? "\n연결: /st/login?k=<TG_SECRET> 주소를 폰 브라우저로 여세요." : ""}`;
+  if (!l.items.length) return "SmartThings 기기가 0개예요 (로그인 때 고른 위치에 기기가 없거나 권한 없음).";
+  const groups = new Map<string, Dev[]>();
+  for (const d of l.items) groups.set(d.room || "방 미지정", [...(groups.get(d.room || "방 미지정") ?? []), d]);
+  const noise = /^(healthCheck|refresh|execute|ocf|custom\.|samsungce\.(softwareUpdate|driverVersion|deviceIdentification)|firmwareUpdate)/;
+  const out: string[] = [];
+  for (const [room, ds] of groups) {
+    out.push(`[${room}]`);
+    for (const d of ds) out.push(`- ${d.name} · ${d.caps.filter((c) => !noise.test(c)).slice(0, 5).join(", ") || "기능 정보 없음"}`);
+  }
+  const warn = roomError ? `\n⚠ ${roomError} — 콘솔 앱 Scopes에 r:locations:* 추가 후 /st/login 다시` : "";
+  return `SmartThings 기기 ${l.items.length}개 (이번 달 봇 ST 호출 ${await stCalls(env)}회)${warn}\n${out.join("\n")}`.slice(0, 3900);
 }
 
 // 기기 목록은 1시간 캐시 (호출 아끼기)
-type Dev = { id: string; name: string; caps: string[] };
-async function deviceList(env: Env): Promise<{ items?: Dev[]; err?: string }> {
-  const c = await kvGet(env.DB, "st_devices2");
-  if (c) return { items: JSON.parse(c) };
+type Dev = { id: string; name: string; room: string; caps: string[] };
+let roomError = "";
+async function deviceList(env: Env, fresh = false): Promise<{ items?: Dev[]; err?: string }> {
+  const c = fresh ? null : await kvGet(env.DB, "st_devices3");
+  if (c) {
+    const j = JSON.parse(c);
+    roomError = j.roomError || "";
+    return { items: j.items };
+  }
   const r = await stGet(env, "/v1/devices");
   if (!r.ok) return { err: r.err };
-  const items: Dev[] = (r.json?.items ?? []).map((d: any) => ({
+  const raw: any[] = r.json?.items ?? [];
+  // 방 이름 (권한 r:locations:* 없으면 방 없이)
+  const rooms: Record<string, string> = {};
+  roomError = "";
+  for (const loc of [...new Set(raw.map((d) => d.locationId).filter(Boolean))]) {
+    const rr = await stGet(env, `/v1/locations/${loc}/rooms`);
+    if (rr.ok) for (const x of rr.json?.items ?? []) rooms[x.roomId] = x.name;
+    else roomError = rr.status === 403 || rr.status === 401 ? "방 이름 권한 없음(r:locations:*)" : `방 조회 실패 ${rr.err}`;
+  }
+  const items: Dev[] = raw.map((d: any) => ({
     id: d.deviceId,
     name: d.label || d.name,
+    room: rooms[d.roomId] || "",
     caps: (d.components?.find((c: any) => c.id === "main")?.capabilities ?? []).map((c: any) => c.id),
   }));
-  await kvPut(env.DB, "st_devices2", JSON.stringify(items), 3600);
+  await kvPut(env.DB, "st_devices3", JSON.stringify({ items, roomError }), 3600);
   return { items };
 }
 
@@ -183,20 +203,24 @@ export async function buildStDeviceStatus(env: Env, name: string): Promise<strin
       }
     }
   }
-  return `${d.name} 현재 상태 (지금 ${fmtKst(new Date().toISOString())})\n${out.join("\n")}`.slice(0, 3800);
+  return `${label(d)} 현재 상태 (지금 ${fmtKst(new Date().toISOString())})\n${out.join("\n")}`.slice(0, 3800);
 }
+
+const label = (d: Dev) => (d.room ? `${d.name}(${d.room})` : d.name);
 
 // 이름(일부)으로 기기 하나 찾기. "커튼#2"처럼 같은 이름 중 몇 번째인지도 받음
 async function findDevice(env: Env, name: string): Promise<Dev | string> {
   const l = await deviceList(env);
   if (!l.items) return `기기 목록 실패 — ${l.err}`;
   const m = name.match(/^(.*?)\s*#(\d+)$/);
-  const q = (m ? m[1] : name).replace(/\s/g, "").toLowerCase();
-  const exact = l.items.filter((d) => d.name.replace(/\s/g, "").toLowerCase() === q);
-  const hits = exact.length ? exact : l.items.filter((d) => d.name.replace(/\s/g, "").toLowerCase().includes(q));
-  if (!hits.length) return `'${name}' 기기 없음. 있는 기기: ${l.items.map((d) => d.name).join(", ")}`;
+  const norm = (x: string) => x.replace(/[\s()]/g, "").toLowerCase();
+  const q = norm(m ? m[1] : name);
+  const keys = (d: Dev) => [norm(d.name), norm(d.room + d.name), norm(d.name + d.room)];
+  const exact = l.items.filter((d) => keys(d).includes(q));
+  const hits = exact.length ? exact : l.items.filter((d) => keys(d).some((k) => k.includes(q)));
+  if (!hits.length) return `'${name}' 기기 없음. 있는 기기: ${l.items.map(label).join(", ")}`;
   if (m && hits[+m[2] - 1]) return hits[+m[2] - 1];
-  if (hits.length > 1) return `'${name}'에 맞는 기기가 여러 개: ${hits.map((d, i) => `${d.name}#${i + 1}`).join(", ")} — 사용자에게 어느 것인지 물어보고 '이름#번호'로 다시`;
+  if (hits.length > 1) return `'${name}'에 맞는 기기가 여러 개: ${hits.map((d, i) => `${label(d)}#${i + 1}`).join(", ")} — 사용자에게 어느 것인지 물어보고 '방 이름+기기 이름' 또는 '이름#번호'로 다시`;
   return hits[0];
 }
 
@@ -236,7 +260,7 @@ export async function stPrepare(env: Env, name: string, cap: string, cmd: string
   if (!d.caps.includes(cap)) return { kind: "err", msg: `${d.name}에는 ${cap} 기능이 없어요. 있는 기능: ${d.caps.join(", ")}` };
   const a = v(Array.isArray(args) ? args : []);
   if (!a) return { kind: "err", msg: `${cap}.${cmd} 인자가 잘못됨: ${JSON.stringify(args).slice(0, 60)}` };
-  const job: StJob = { id: d.id, name: d.name, cap, cmd, args: a };
+  const job: StJob = { id: d.id, name: label(d), cap, cmd, args: a };
   const risky = (CONFIRM_NAME.test(d.name) || d.caps.some((c) => CONFIRM_CAP.test(c))) && cmd !== "off";
   return { kind: risky ? "confirm" : "run", job };
 }
