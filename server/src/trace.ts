@@ -3,8 +3,8 @@
 //   응답 "ok <크기>" / "need <크기>"
 // APPS_SCRIPT_URL이 있으면 조각을 그대로 넘기고 그 응답을 ESP에 돌려준다 (Drive가 기준, 지금과 똑같이 쌓임).
 // 없으면 Worker가 날짜별 받은 크기를 직접 관리한다.
-import { type Env, fixUrl, safeEqual, text } from "./env";
-import { addEvents, setTraceSize, traceSize, type EventRow } from "./store";
+import { type Env, fixUrl, now, safeEqual, text } from "./env";
+import { addEvents, kvPut, setTraceSize, traceSize, type EventRow } from "./store";
 import { espSeen } from "./ntfy";
 
 // 리포트·상태에 쓰는 것만 D1에 둔다 (나머지는 Drive 원본에만)
@@ -15,6 +15,14 @@ const KEEP = new Set([
 const DROP = ["curve", "c0", "params", "lock"];
 
 export async function handleTrace(env: Env, req: Request, url: URL): Promise<Response> {
+  const res = await traceInner(env, req, url);
+  // 진단용: 마지막 업로드 결과 (응답 코드·내용만, 비밀값 없음)
+  const body = await res.clone().text();
+  await kvPut(env.DB, "trace_last", JSON.stringify({ ts: now(), status: res.status, reply: body.slice(0, 80), d: url.searchParams.get("d"), off: url.searchParams.get("off") }));
+  return res;
+}
+
+async function traceInner(env: Env, req: Request, url: URL): Promise<Response> {
   const p = url.searchParams;
   if (env.TRACE_KEY && !safeEqual(p.get("k"), env.TRACE_KEY)) return text("err key");
   const d = p.get("d") || "";
