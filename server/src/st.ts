@@ -6,7 +6,8 @@ import { kvGet, kvPut, kvTake } from "./store";
 
 let API = "https://api.smartthings.com";
 // r:locations:* 는 방 이름 조회용 (콘솔 앱 Scopes에도 있어야 함)
-const SCOPE = "r:devices:* x:devices:* r:locations:*";
+// r:scenes:* r:rules:* 는 루틴·자동화 목록용
+const SCOPE = "r:devices:* x:devices:* r:locations:* r:scenes:* r:rules:*";
 const TOK = "st_tokens";
 
 type Tokens = { access: string; refresh: string; exp: number };
@@ -273,4 +274,24 @@ export async function stRun(env: Env, job: StJob): Promise<string> {
 export function describe(j: StJob): string {
   const m: Record<string, string> = { on: "켜기", off: "끄기", open: "열기", close: "닫기", pause: "멈춤" };
   return m[j.cmd] ?? `${j.cmd}(${j.args.join(", ")})`;
+}
+
+// 수동 루틴(장면) + API로 만든 자동화. 앱에서 만든 자동 루틴은 SmartThings가 API로 안 보여 줌
+export async function buildStAutomations(env: Env): Promise<string> {
+  const out: string[] = [];
+  const sc = await stGet(env, "/v1/scenes");
+  if (sc.ok) {
+    const items: any[] = sc.json?.items ?? [];
+    out.push(`수동 루틴(장면) ${items.length}개`, ...items.map((x) => `- ${x.sceneName}${x.lastExecutedDate ? ` (마지막 실행 ${fmtKst(new Date(x.lastExecutedDate).toISOString())})` : ""}`));
+  } else out.push(`수동 루틴 조회 실패 — ${sc.err}${sc.status === 403 ? " (r:scenes:* 권한으로 /st/login 다시)" : ""}`);
+  const locs = await stGet(env, "/v1/locations");
+  for (const loc of locs.ok ? (locs.json?.items ?? []) : []) {
+    const r = await stGet(env, `/v1/rules?locationId=${loc.locationId}`);
+    if (r.ok) {
+      const items: any[] = r.json?.items ?? [];
+      out.push(`봇/API로 만든 자동화 ${items.length}개`, ...items.map((x) => `- ${x.name} · ${x.status ?? ""}`));
+    } else out.push(`자동화 조회 실패 — ${r.err}${r.status === 403 ? " (r:rules:* 권한으로 /st/login 다시)" : ""}`);
+  }
+  out.push("※ SmartThings 앱에서 만든 자동 루틴은 SmartThings가 API로 공개하지 않아 볼 수 없음");
+  return out.join("\n").slice(0, 3800);
 }

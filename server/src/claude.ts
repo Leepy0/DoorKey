@@ -6,7 +6,7 @@ import { type Env, kst, now } from "./env";
 import { kvGet, kvPut } from "./store";
 import { buildEspStatus, buildReport, buildStatus } from "./report";
 import { publishCmd, lastCmdError } from "./ntfy";
-import { buildStDeviceStatus, buildStDevices, describe, stPrepare, stRun, type StJob } from "./st";
+import { buildStAutomations, buildStDeviceStatus, buildStDevices, describe, stPrepare, stRun, type StJob } from "./st";
 
 const MODEL = "claude-haiku-5-5";
 // Haiku 5.5 단가 (USD / 100만 토큰)
@@ -85,6 +85,11 @@ const TOOLS: Anthropic.Tool[] = [
     },
   },
   {
+    name: "smartthings_automations",
+    description: "SmartThings 수동 루틴(장면) 목록과 봇이 API로 만든 자동화 목록을 본다. SmartThings 앱에서 만든 자동 루틴은 API로 볼 수 없다(SmartThings 제한).",
+    input_schema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
     name: "request_esp_admin",
     description: "ESP 펌웨어 설치(update) 또는 재부팅(reboot) 확인 버튼을 사용자에게 띄운다. 직접 실행하지 않는다.",
     input_schema: {
@@ -118,7 +123,8 @@ export async function askClaude(env: Env, ctx: Ctx, question: string): Promise<s
   if (spent >= cap) return `이번 달 자연어 사용 한도($${cap})를 다 썼어요. /help 의 명령은 계속 쓸 수 있어요.`;
 
   const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY.trim(), baseURL: env.ANTHROPIC_BASE_URL || undefined, maxRetries: 1, timeout: 20_000 });
-  const hKey = `chat:${ctx.chatId}`;
+  // chat2: 실행 기록이 없던 옛 대화는 버림
+  const hKey = `chat2:${ctx.chatId}`;
   const history: Turn[] = JSON.parse((await kvGet(env.DB, hKey)) || "[]");
   const messages: Anthropic.MessageParam[] = [];
   for (const t of history) messages.push({ role: "user", content: t.q }, { role: "assistant", content: t.a });
@@ -209,6 +215,8 @@ async function runTool(env: Env, ctx: Ctx, name: string, input: Record<string, u
       const ok = await publishCmd(env, "check");
       return ok ? "ESP에 업데이트 확인 보냄 (결과는 ESP가 텔레그램으로 알림)" : `전송 실패: ${lastCmdError}`;
     }
+    case "smartthings_automations":
+      return buildStAutomations(env);
     case "smartthings_devices":
       return buildStDevices(env);
     case "smartthings_device_status":
