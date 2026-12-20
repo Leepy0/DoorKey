@@ -17,6 +17,11 @@ http.createServer((req, res) => {
       if (off + len <= size) out = "ok " + size; else if (off !== size) out = "need " + size; else { sizes[d] = size + len; out = "ok " + sizes[d]; }
       res.writeHead(302, { Location: "http://127.0.0.1:9999/asr?t=" + encodeURIComponent(out) }); res.end(); return;
     }
+    if (u.pathname === "/v1/devices") {
+      const mk = (id, label, caps) => ({ deviceId: id, label, components: [{ id: "main", capabilities: caps.map((c) => ({ id: c })) }] });
+      res.end(JSON.stringify({ items: [mk("d1", "복도등", ["switch"]), mk("d2", "도어락 스위치", ["switch"]), mk("d3", "로윤 히터", ["switch", "powerMeter"]), mk("d4", "커튼", ["windowShade"]), mk("d5", "커튼", ["windowShade"]), mk("d6", "거실 에어컨", ["switch", "airConditionerMode", "thermostatCoolingSetpoint"])] })); return;
+    }
+    if (u.pathname.startsWith("/v1/devices/")) { res.end("{}"); return; }
     if (u.pathname === "/v1/messages") {
       // 가짜 Claude: 도구 결과가 없으면 질문에 따라 도구를 부르고, 있으면 그 결과로 답한다
       const j = JSON.parse(body.toString());
@@ -25,7 +30,9 @@ http.createServer((req, res) => {
       res.setHeader("Content-Type", "application/json");
       const mk = (content, stop) => JSON.stringify({ id: "msg_1", type: "message", role: "assistant", model: j.model, content, stop_reason: stop, usage });
       if (Array.isArray(last.content) && last.content[0]?.type === "tool_result") { res.end(mk([{ type: "text", text: "도구 결과: " + String(last.content[0].content).slice(0, 80) }], "end_turn")); return; }
-      const q = String(last.content);
+      const q = String(last.content).replace(/^\[[^\]]*\]\n/, "");
+      const cm = q.match(/^CMD (\S+) (\S+) (\S+) ?(.*)$/);
+      if (cm) { res.end(mk([{ type: "tool_use", id: "tu_1", name: "smartthings_command", input: { name: cm[1].replace(/_/g, " "), capability: cm[2], command: cm[3], arguments: cm[4] ? [isNaN(+cm[4]) ? cm[4] : +cm[4]] : [] } }], "tool_use")); return; }
       const tool = q.includes("재부팅") ? ["request_esp_admin", { action: "reboot" }] : q.includes("누가") ? ["home_status", {}] : null;
       if (tool) { res.end(mk([{ type: "tool_use", id: "tu_1", name: tool[0], input: tool[1] }], "tool_use")); return; }
       res.end(mk([{ type: "text", text: "안녕하세요 (모델 " + j.model + ", 도구 " + j.tools.length + "개, 기록 " + j.messages.length + ")" }], "end_turn")); return;

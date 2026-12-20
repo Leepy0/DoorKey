@@ -13,6 +13,8 @@ export interface Env {
   ANTHROPIC_API_KEY?: string;
   ST_CLIENT_ID?: string;
   ST_CLIENT_SECRET?: string;
+  // 테스트용: SmartThings API 주소 바꾸기
+  ST_API?: string;
   // 자연어 월 사용 한도 (USD, 기본 5)
   CLAUDE_MONTHLY_USD?: string;
   // 테스트용: Claude API 주소 바꾸기

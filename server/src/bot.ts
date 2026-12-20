@@ -5,7 +5,7 @@ import { publishCmd, KIND_KO, lastCmdError } from "./ntfy";
 import { addEvent, kvGet, kvPut, kvTake } from "./store";
 import { buildEspStatus, buildReport, buildStatus } from "./report";
 import { askClaude, monthlyCost } from "./claude";
-import { buildStDevices } from "./st";
+import { buildStDevices, describe, stRun, type StJob } from "./st";
 
 const HELP = [
   "DoorKey 집사 봇",
@@ -115,10 +115,21 @@ async function onMessage(env: Env, m: any): Promise<void> {
         return;
       }
       await tg(env, "sendChatAction", { chat_id: chatId, action: "typing" });
-      const ans = await askClaude(env, { chatId, askConfirm: (a) => askConfirm(env, chatId, m.from?.id, a) }, t);
+      const ans = await askClaude(env, { chatId, askConfirm: (a) => askConfirm(env, chatId, m.from?.id, a), askStConfirm: (j) => askStConfirm(env, chatId, m.from?.id, j) }, t);
       await reply(env, chatId, ans);
     }
   }
+}
+
+async function askStConfirm(env: Env, chatId: string | number, fromId: unknown, job: StJob): Promise<void> {
+  const nonce = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
+  await kvPut(env.DB, `confirm:${nonce}`, JSON.stringify({ st: job, by: fromId ?? null }), CONFIRM_TTL);
+  await reply(env, chatId, `${job.name} ${describe(job)} 할까요? (${CONFIRM_TTL}초 안에 눌러 주세요)`, [
+    [
+      { text: "실행", callback_data: `ok ${nonce}` },
+      { text: "취소", callback_data: `no ${nonce}` },
+    ],
+  ]);
 }
 
 async function askConfirm(env: Env, chatId: string | number, fromId: unknown, sub: string): Promise<void> {
@@ -180,6 +191,12 @@ async function onCallback(env: Env, q: any): Promise<void> {
         await kvPut(env.DB, `confirm:${a}`, v, CONFIRM_TTL);
         await tg(env, "answerCallbackQuery", { callback_query_id: q.id, text: "요청한 사람만 누를 수 있어요" });
         return;
+      }
+      if (job.st) {
+        const r = await stRun(env, job.st as StJob);
+        answer = r.slice(0, 190);
+        note = `→ ${r}`;
+        await addEvent(env.DB, "st_cmd", { name: job.st.name, cmd: job.st.cmd, ok: !r.includes("실패") }, who(q.from));
       }
       if (job.esp && CONFIRM[job.esp]) {
         const ok = await publishCmd(env, job.esp);
