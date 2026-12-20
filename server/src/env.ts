@@ -16,6 +16,9 @@ export interface Env {
 
 // 길이가 같을 때 끝까지 비교 (응답 시간으로 비밀값을 맞혀 보지 못하게)
 export function safeEqual(a: string | null | undefined, b: string | null | undefined): boolean {
+  // 대시보드에 붙여 넣을 때 딸려 온 앞뒤 공백·줄바꿈은 무시
+  a = a?.trim();
+  b = b?.trim();
   if (!a || !b) return false;
   const x = new TextEncoder().encode(a);
   const y = new TextEncoder().encode(b);

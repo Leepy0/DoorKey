@@ -4,6 +4,8 @@ name = "doorkey-bot"
 main = "src/index.ts"
 compatibility_date = "2026-12-01"
 workers_dev = true
+# 대시보드에서 넣은 일반 변수(Variables)를 배포 때 지우지 않는다
+keep_vars = true
 
 [[d1_databases]]
 binding = "DB"

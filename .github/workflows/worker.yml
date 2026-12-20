@@ -47,3 +47,6 @@ jobs:
           sed -i "s/__D1_ID__/$id/" wrangler.toml
           npx wrangler d1 migrations apply doorkey-bot --remote
           npx wrangler deploy
+      - name: 설정된 비밀값 이름 (값은 안 보임)
+        if: github.event_name != 'pull_request'
+        run: npx wrangler secret list --format json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).map(x=>x.name).join(", ")||"없음"))'
