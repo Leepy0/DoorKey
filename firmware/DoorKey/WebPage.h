@@ -79,8 +79,10 @@ label.ck{display:flex;align-items:center;gap:10px;min-height:48px;margin:0;color
 .banner.bad{background:var(--bad-w)}
 .banner.info{background:var(--acc-w)}
 details summary{cursor:pointer;min-height:48px;display:flex;align-items:center;font-weight:500}
-.kv{display:grid;grid-template-columns:auto 1fr;gap:8px 16px;font-size:15px}
-.kv div:nth-child(odd){color:var(--mute)}
+.kv{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:8px 16px;font-size:15px}
+.kv div{min-width:0;overflow-wrap:anywhere;word-break:keep-all}
+.kv div:nth-child(odd){color:var(--mute);white-space:nowrap}
+.kv .mono{word-break:break-all}
 .log{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;line-height:1.6;white-space:pre-wrap;word-break:break-all;max-height:65vh;overflow:auto;background:var(--weak);border-radius:12px;padding:12px 14px}
 .hide{display:none}
 ol.steps{padding-left:20px;margin:8px 0}ol.steps li{margin:6px 0}
@@ -331,7 +333,7 @@ function renderSt(){const s=S.st;$("stState").innerHTML=[
  ["액세스 토큰 만료",s.expIn<0?"—":dur(s.expIn)+" 후"],["마지막 갱신",s.refAgo<0?"이번 부팅엔 없음":ago(s.refAgo)+" (HTTP "+s.refCode+")"],
  ["연결 유지",(s.warm?"연결됨":"끊김")+` · 연결 ${s.warmN}회 · 평균 유지 ${s.warmLife}초 · TLS ${s.tls}ms`],
  ["API 호출",(s.calls?`오늘 ${s.calls.today}회`+(s.calls.yday?` · 어제 ${s.calls.yday}회`:""):"—")+(s.calls&&s.calls.block?`<br><b class="c-bad">HTTP ${s.calls.blockCode} 한도 초과 — 주기 조회 ${dur(s.calls.block)} 쉼</b><br><span class="mono">${esc(s.calls.blockMsg)}</span>`:"")],
- ["연결 확인",s.check.code?`HTTP ${s.check.code} · ${ago(s.check.ago)}`:"아직 안 함"],["",`<span class="mono">${esc(s.check.body)}</span>`],
+ ["연결 확인",(s.check.code?`HTTP ${s.check.code} · ${ago(s.check.ago)}`:"아직 안 함")+(s.check.body?`<br><span class="mono">${esc(s.check.body)}</span>`:"")],
  ["인증서 확인",s.tlsFailed?'<b class="c-bad">실패 — 연결 거부 중 (가로채기 의심 또는 인증서 변경)</b>':s.tlsPin?'<span class="c-ok">확인됨</span>':s.tlsInsecure?'<span class="c-warn">내장 목록으로 확인 못 함 — 확인 없이 연결 중</span>':"아직 연결 안 함"],
  ["오류",esc(s.err)||"—"]].map(([k,v])=>`<div>${k}</div><div>${v}</div>`).join("");renderPres()}
 
