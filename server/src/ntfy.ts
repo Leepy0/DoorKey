@@ -4,6 +4,7 @@
 import { type Env, bearer, fixUrl, now, safeEqual, text } from "./env";
 import { broadcast, type Button } from "./telegram";
 import { addEvent, kvPut } from "./store";
+import { isQuiet } from "./priority";
 
 function authorized(env: Env, req: Request, topic: string): boolean {
   if (!env.NTFY_PATH || !safeEqual(topic, env.NTFY_PATH)) return false;
@@ -23,7 +24,7 @@ export async function handleNtfyText(env: Env, req: Request, topic: string, ctx:
   const title = req.headers.get("Title") || "DoorKey";
   const click = req.headers.get("Click") || "";
   const body = click ? `${msg}\n${click}` : msg;
-  const ok = (await broadcast(env, title === "DoorKey" ? body : `${title}\n${body}`)).length > 0;
+  const ok = (await broadcast(env, title === "DoorKey" ? body : `${title}\n${body}`, undefined, isQuiet(msg))).length > 0;
   if (!ok) await fallback(env, title, msg);
   ctx.waitUntil(addEvent(env.DB, "ntfy", { title, msg }).catch(() => {}));
   ctx.waitUntil(espSeen(env.DB, "알림", /^DoorKey \S+ · .*가동/.test(msg) ? msg : undefined).catch(() => {}));
@@ -57,7 +58,8 @@ export async function handleNtfyJson(env: Env, req: Request, ctx: ExecutionConte
     ep = m[1];
     row.push({ text: String(a.label ?? KIND_KO[m[2]] ?? m[2]).slice(0, 20), callback_data: `lb ${m[1]} ${m[2]}` });
   }
-  const sent = await broadcast(env, `${title}\n${msg}`, row.length ? [row] : undefined);
+  // 귀가 평가는 기록용이라 무음
+  const sent = await broadcast(env, `${title}\n${msg}`, row.length ? [row] : undefined, true);
   const ok = sent.length > 0;
   // 여러 사람이 받았으면 한 사람이 누를 때 모두의 버튼을 지우려고 보낸 메시지를 기억한다
   if (ep && sent.length) ctx.waitUntil(kvPut(env.DB, `lbmsg:${ep}`, JSON.stringify(sent), 7 * 86400).catch(() => {}));

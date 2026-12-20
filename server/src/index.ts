@@ -43,7 +43,7 @@ export default {
     if (ev.cron === "0 0 * * MON") {
       ctx.waitUntil(
         (async () => {
-          await broadcast(env, "주간 " + (await buildReport(env.DB, 7)));
+          await broadcast(env, "주간 " + (await buildReport(env.DB, 7)), undefined, true);
           await cleanup(env.DB);
         })(),
       );
