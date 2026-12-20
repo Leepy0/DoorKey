@@ -131,3 +131,52 @@ export async function buildStDevices(env: Env): Promise<string> {
   });
   return `SmartThings 기기 ${items.length}개 (이번 달 봇 ST 호출 ${await stCalls(env)}회)\n${lines.join("\n")}`.slice(0, 3900);
 }
+
+// 기기 목록은 1시간 캐시 (호출 아끼기)
+async function deviceList(env: Env): Promise<{ items?: any[]; err?: string }> {
+  const c = await kvGet(env.DB, "st_devices");
+  if (c) return { items: JSON.parse(c) };
+  const r = await stGet(env, "/v1/devices");
+  if (!r.ok) return { err: r.err };
+  const items = (r.json?.items ?? []).map((d: any) => ({ id: d.deviceId, name: d.label || d.name }));
+  await kvPut(env.DB, "st_devices", JSON.stringify(items), 3600);
+  return { items };
+}
+
+const SKIP_CAP = /^(healthCheck|refresh|execute|ocf|samsungce\.(softwareUpdate|driverVersion|deviceIdentification)|custom\.disabledCapabilities|custom\.disabledComponents)$/;
+const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
+
+function fmtKst(iso: string): string {
+  const t = Date.parse(iso);
+  if (isNaN(t)) return iso;
+  const d = new Date(t + 9 * 3600e3);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${p(d.getUTCMonth() + 1)}/${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())} KST`;
+}
+
+// 기기 하나의 현재 상태 (읽기만). name은 기기 이름 일부
+export async function buildStDeviceStatus(env: Env, name: string): Promise<string> {
+  const l = await deviceList(env);
+  if (!l.items) return `기기 목록 실패 — ${l.err}`;
+  const q = name.replace(/\s/g, "").toLowerCase();
+  const exact = l.items.filter((d) => d.name.replace(/\s/g, "").toLowerCase() === q);
+  const hits = exact.length ? exact : l.items.filter((d) => d.name.replace(/\s/g, "").toLowerCase().includes(q));
+  if (!hits.length) return `'${name}' 기기 없음. 있는 기기: ${l.items.map((d) => d.name).join(", ")}`;
+  if (hits.length > 1) return `'${name}'에 맞는 기기가 여러 개: ${hits.map((d) => d.name).join(", ")} — 정확한 이름으로 다시`;
+  const d = hits[0];
+  const r = await stGet(env, `/v1/devices/${d.id}/status`);
+  if (!r.ok) return `${d.name} 상태 조회 실패 — ${r.err}`;
+  const out: string[] = [];
+  for (const [comp, caps] of Object.entries<any>(r.json?.components ?? {})) {
+    for (const [cap, attrs] of Object.entries<any>(caps)) {
+      if (SKIP_CAP.test(cap)) continue;
+      for (const [attr, v] of Object.entries<any>(attrs)) {
+        if (v?.value == null || v.value === "") continue;
+        let val = typeof v.value === "object" ? JSON.stringify(v.value).slice(0, 120) : String(v.value);
+        if (ISO.test(val)) val = `${val} (${fmtKst(val)})`;
+        out.push(`${comp === "main" ? "" : comp + "."}${cap}.${attr} = ${val}${v.unit ? " " + v.unit : ""}`);
+      }
+    }
+  }
+  return `${d.name} 현재 상태 (지금 ${fmtKst(new Date().toISOString())})\n${out.join("\n")}`.slice(0, 3800);
+}
