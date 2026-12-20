@@ -209,7 +209,8 @@ export async function buildStDeviceStatus(env: Env, name: string): Promise<strin
       }
     }
   }
-  return `${label(d)} 현재 상태 (지금 ${fmtKst(new Date().toISOString())})\n${out.join("\n")}`.slice(0, 3800);
+  const sum = laundrySummary(r.json?.components?.main ?? {});
+  return `${label(d)} 현재 상태 (지금 ${fmtKst(new Date().toISOString())})\n${sum ? sum + "\n[원자료]\n" : ""}${out.join("\n")}`.slice(0, 3800);
 }
 
 const label = (d: Dev) => (d.room ? `${d.name}(${d.room})` : d.name);
@@ -299,4 +300,21 @@ export async function buildStAutomations(env: Env): Promise<string> {
   }
   out.push("※ SmartThings 앱에서 만든 자동 루틴은 SmartThings가 API로 공개하지 않아 볼 수 없음");
   return out.join("\n").slice(0, 3800);
+}
+
+// 세탁기·건조기·에어드레서: 원자료를 그대로 읽으면 헷갈림
+// 멈춰 있을 때 remainingTime은 선택된 코스 전체 시간, completionTime은 '지금+그 시간' 같은 의미 없는 값이 나옴
+function laundrySummary(main: any): string {
+  const op = main.dryerOperatingState ?? main.washerOperatingState;
+  if (!op) return "";
+  const machine = op.machineState?.value;
+  const job = (op.dryerJobState ?? op.washerJobState)?.value;
+  const power = main.switch?.switch?.value;
+  const done = op.completionTime?.value;
+  const rem = main["samsungce.dryerOperatingState"]?.remainingTime?.value ?? main["samsungce.washerOperatingState"]?.remainingTime?.value;
+  const prog = main["samsungce.dryerOperatingState"]?.progress?.value ?? main["samsungce.washerOperatingState"]?.progress?.value;
+  if (machine === "run")
+    return `[요약] 동작 중 (${job ?? "?"})${done ? ` · 완료 예정 ${fmtKst(done)}` : ""}${rem != null ? ` · 남은 ${rem}분` : ""}${prog != null ? ` · 진행 ${prog}%` : ""}`;
+  if (machine === "pause") return `[요약] 일시정지 (${job ?? "?"})${rem != null ? ` · 남은 ${rem}분` : ""} — 다시 시작해야 끝남`;
+  return `[요약] 동작 안 함 (전원 ${power === "on" ? "켜짐" : power === "off" ? "꺼짐" : "?"}, ${machine ?? "?"}${job && job !== "none" ? `/${job}` : ""}). 이때 남은 시간·완료 예정 값은 선택된 코스 기본값이라 의미 없음 — 사용자에게 말하지 말 것. 마지막으로 끝난 시각은 알 수 없음`;
 }
