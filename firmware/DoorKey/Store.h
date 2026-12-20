@@ -78,6 +78,8 @@ void setAdminPass(const String& p);
 
 String ntfyUrl();
 void setNtfyUrl(const String& u);
+String lastIp();  // 마지막으로 알린 웹 UI 주소 (재부팅해도 같으면 다시 알리지 않음)
+void setLastIp(const String& ip);
 String ntfyToken();  // ntfy 접근 토큰 (tk_…). 알림·명령 토픽 요청에 Authorization: Bearer 로 붙인다
 void setNtfyToken(const String& t);
 

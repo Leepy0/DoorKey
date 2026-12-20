@@ -32,8 +32,6 @@ static bool apOn = false;
 static uint32_t staUpSinceMs = 0;
 static uint32_t staDownSinceMs = 0;
 static bool urlNotified = false;     // 이번 연결에서 접속 주소 알림을 보냈는가
-static uint32_t lastUrlNotifyMs = 0;
-static String lastUrl;
 
 // STA 재접속 감시.
 // 코어(arduino-esp32 3.1.0)의 자동 재접속은 STA_DISCONNECTED 이벤트가 올 때마다 그 자리에서 다시
@@ -120,14 +118,13 @@ static void wifiLoop() {
       staUpSinceMs = now;
       Log::printf("Wi-Fi 연결됨: %s", WiFi.localIP().toString().c_str());
     }
-    // 연결 3초 뒤(DNS 준비) 웹 UI 주소를 알림으로 보낸다.
-    // 끊김이 반복될 때 알림이 쏟아지지 않도록 같은 주소는 10분 안에 다시 보내지 않는다.
+    // 연결 3초 뒤(DNS 준비) 웹 UI 주소를 알림으로 보낸다. 주소가 바뀔 때만 (재부팅·재접속은 알리지 않음, 'status'로 확인)
     if (!urlNotified && now - staUpSinceMs > 3000) {
       urlNotified = true;
-      String url = "http://" + WiFi.localIP().toString();
-      if (url != lastUrl || !lastUrlNotifyMs || now - lastUrlNotifyMs > 600000) {
-        lastUrl = url;
-        lastUrlNotifyMs = now;
+      String ip = WiFi.localIP().toString();
+      if (ip != Store::lastIp()) {
+        Store::setLastIp(ip);
+        String url = "http://" + ip;
         char m[160];
         snprintf(m, sizeof(m), "DoorKey %s 네트워크 연결 — %s (%s, %d dBm)", FW_VERSION, url.c_str(),
                  WiFi.SSID().c_str(), WiFi.RSSI());

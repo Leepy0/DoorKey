@@ -295,6 +295,14 @@ String ntfyToken() {
   Lock l;
   return prefs.getString("ntfy_tok", "");
 }
+String lastIp() {
+  Lock l;
+  return prefs.getString("last_ip", "");
+}
+void setLastIp(const String& ip) {
+  Lock l;
+  if (prefs.getString("last_ip", "") != ip) prefs.putString("last_ip", ip);
+}
 void setNtfyToken(const String& t) {
   Lock l;
   prefs.putString("ntfy_tok", t);

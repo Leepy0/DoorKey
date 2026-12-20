@@ -36,8 +36,7 @@ struct Saved {
   uint8_t recentN, recentIdx;
 };
 static bool restored[MAX_DEVICES];  // 이번 부팅에 저장된 외출을 되살렸는가
-static bool beaconWarned[MAX_DEVICES];  // 이번 미감지 동안 '비컨 멈춤 의심' 알림을 보냈는가
-static const uint32_t BEACON_STALE_SEC = 3600;  // SmartThings는 '집'인데 BLE가 이만큼 안 보이면 비컨 앱 멈춤 의심
+static const uint32_t BEACON_STALE_SEC = 3600;  // 외출 전 BLE가 이만큼 안 보였으면 비컨 앱 멈춤 의심
 
 static uint32_t epochNowP() {
   time_t t = time(nullptr);
@@ -661,12 +660,39 @@ void onDet(const Ble::Det& d) {
     case St::Home: break;
   }
   r.lastSeenMs = d.ms;
-  beaconWarned[slot] = false;
   // 재실 중 본 주소만 기록 (외출 중 약하게 잡힌 새 주소는 기록하지 않음)
   if (r.st == St::Home) rememberAddr(r, d.addr);
 }
 
 // 미감지 → 외출 확인
+// 비컨 멈춤 의심: SmartThings로 외출이 확정됐는데, 외출하기 1시간 넘게 전부터 BLE가 안 보였다
+// (앱이 죽었거나 블루투스 꺼짐). 이대로 돌아오면 문이 안 열리므로 외출하는 순간 한 번만 알린다.
+// 집에 있는 동안 신호가 끊기는 것은 외출 판정을 SmartThings가 하므로 알리지 않는다
+static void warnBeaconStale(int slot, const Rt& r, const Net::Pres& p, uint32_t now) {
+  uint32_t ref = r.lastSeenMs ? r.lastSeenMs : r.stSinceMs;
+  uint32_t unseenSec = (now - ref) / 1000;  // 마지막 감지(또는 부팅 후 미감지 시작)부터 지금까지
+  uint32_t ep = epochNowP();
+  uint32_t gapSec = unseenSec;              // 그중 외출 전 구간
+  if (ep && p.awaySince && p.awaySince <= ep) {
+    uint32_t sinceAway = ep - p.awaySince;
+    gapSec = unseenSec > sinceAway ? unseenSec - sinceAway : 0;
+  }
+  if (gapSec <= BEACON_STALE_SEC) return;
+  bool app = Store::devices()[slot].hasBkey;
+  Log::printf("[%s] 외출 전 %lu분 동안 BLE가 안 보였음 — 비컨 %s 확인 필요", devName(slot), (unsigned long)(gapSec / 60),
+              app ? "앱" : "블루투스");
+  JsonDocument tr;
+  tr["ev"] = "beacon_stale";
+  tr["who"] = devName(slot);
+  tr["slot"] = slot;
+  tr["gapSec"] = gapSec;
+  Trace::add(tr, true);
+  char m[200];
+  snprintf(m, sizeof(m), "%s 외출 — 비컨이 외출 전 %lu분 동안 안 잡혔음. 귀가 때 문이 안 열릴 수 있으니 %s 확인하세요", devName(slot),
+           (unsigned long)(gapSec / 60), app ? "비컨 앱·블루투스를" : "폰 블루투스를");
+  Net::notify(m);
+}
+
 static void confirmAway(int slot, Rt& r, const Params& P, uint32_t now) {
   if (!hasPres(slot)) {
     // 위치 기기 없음: 현관으로 나가는 강한 신호가 있었을 때만 외출
@@ -681,6 +707,7 @@ static void confirmAway(int slot, Rt& r, const Params& P, uint32_t now) {
     String at = p.awaySince ? Log::stamp(p.awaySince, 0) : String("시각 모름");
     setSt(slot, St::Away, "외출 — SmartThings 위치 '외출' 확인 (%s부터)", at.c_str());
     traceAway(slot, r, "st");
+    warnBeaconStale(slot, r, p, now);
     return;
   }
   if (!presStale(r, p, now)) return;
@@ -699,6 +726,8 @@ static void confirmAway(int slot, Rt& r, const Params& P, uint32_t now) {
     tr["who"] = devName(slot);
     tr["slot"] = slot;
     Trace::add(tr, true);
+    // SmartThings가 402 등으로 막혀 있으면 그 알림이 이미 갔으므로 사람마다 또 보내지 않는다
+    if (Net::stBlockedSec()) return;
     char m[200];
     snprintf(m, sizeof(m), "%s 외출 확인 불가 — SmartThings 위치를 조회하지 못해 귀가해도 문이 열리지 않습니다. 웹 UI에서 SmartThings 상태를 확인하세요.", devName(slot));
     Net::notify(m);
@@ -756,26 +785,6 @@ void tick() {
     }
     if (E[slot].on && now - E[slot].confirmMs >= ARR_TAIL_SEC * 1000UL) epFinish(slot, now);
     if (r.st == St::Unseen) confirmAway(slot, r, P, now);
-    // 비컨 멈춤 의심: SmartThings는 1시간 넘게 '집'인데 BLE가 1시간 넘게 안 보임 (앱이 죽었거나 블루투스 꺼짐).
-    // 이 상태로 외출했다 오면 문이 안 열리므로 미리 알린다
-    if (!beaconWarned[slot] && hasPres(slot) && (r.st == St::Unseen || r.st == St::Away)) {
-      Net::Pres p = Net::pres(slot);
-      uint32_t ep = epochNowP();
-      uint32_t ref = r.lastSeenMs ? r.lastSeenMs : r.stSinceMs;
-      if (p.val == 1 && p.since && ep > p.since && ep - p.since > BEACON_STALE_SEC && p.okMs && now - p.okMs < 600000UL &&
-          now - ref > BEACON_STALE_SEC * 1000UL) {
-        beaconWarned[slot] = true;
-        Log::printf("[%s] SmartThings는 '집'인데 BLE가 1시간 넘게 안 보임 — 비컨 앱 확인 필요", devName(slot));
-        JsonDocument tr;
-        tr["ev"] = "beacon_stale";
-        tr["who"] = devName(slot);
-        tr["slot"] = slot;
-        Trace::add(tr, true);
-        char m[200];
-        snprintf(m, sizeof(m), "%s 비컨이 1시간째 안 잡힘 (SmartThings는 '집'). 앱·블루투스 확인 필요 — 이대로면 귀가해도 안 열림", devName(slot));
-        Net::notify(m);
-      }
-    }
     if (r.st == St::Away) anyAway = true;
     presPoll(slot, r, now);
   }
