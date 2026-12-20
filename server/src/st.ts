@@ -6,8 +6,9 @@ import { kvGet, kvPut, kvTake } from "./store";
 
 let API = "https://api.smartthings.com";
 // r:locations:* 는 방 이름 조회용 (콘솔 앱 Scopes에도 있어야 함)
-// r:scenes:* r:rules:* 는 루틴·자동화 목록용
-const SCOPE = "r:devices:* x:devices:* r:locations:* r:scenes:* r:rules:*";
+// 한 번 로그인으로 앞으로 쓸 권한을 모두 받아 둔다 (실제 사용은 코드에서 제한, 도어락은 항상 차단)
+// 앱에 없는 권한이 있어 로그인이 실패하면 비밀값 ST_SCOPE로 목록을 바꿀 수 있음
+const SCOPE_ALL = "r:devices:* w:devices:* x:devices:* r:hubs:* r:locations:* w:locations:* x:locations:* r:scenes:* x:scenes:* r:rules:* w:rules:*";
 const TOK = "st_tokens";
 
 type Tokens = { access: string; refresh: string; exp: number };
@@ -29,7 +30,7 @@ export async function handleStLogin(env: Env, url: URL): Promise<Response> {
   if (!env.ST_CLIENT_ID || !env.ST_CLIENT_SECRET) return page("ST_CLIENT_ID / ST_CLIENT_SECRET 비밀값이 없어요. Cloudflare에 넣은 뒤 다시 열어 주세요.");
   const state = crypto.randomUUID().replace(/-/g, "");
   await kvPut(env.DB, `st_state:${state}`, "1", 600);
-  const q = new URLSearchParams({ client_id: env.ST_CLIENT_ID.trim(), response_type: "code", redirect_uri: redirectUri(url.origin), scope: SCOPE, state });
+  const q = new URLSearchParams({ client_id: env.ST_CLIENT_ID.trim(), response_type: "code", redirect_uri: redirectUri(url.origin), scope: (env.ST_SCOPE || SCOPE_ALL).trim(), state });
   // 공백은 + 대신 %20 (SmartThings 문서 형식)
   return Response.redirect(`${API}/oauth/authorize?${q.toString().replace(/\+/g, "%20")}`, 302);
 }
@@ -38,7 +39,11 @@ export async function handleStCallback(env: Env, url: URL): Promise<Response> {
   const state = url.searchParams.get("state") || "";
   if (!state || !(await kvTake(env.DB, `st_state:${state}`))) return page("만료된 로그인이에요. /st/login 주소를 다시 열어 주세요.", 400);
   const code = url.searchParams.get("code");
-  if (!code) return page(`로그인이 취소됐어요 (${(url.searchParams.get("error") || "").slice(0, 80)})`, 400);
+  if (!code) {
+    const err = (url.searchParams.get("error") || "").slice(0, 80);
+    const hint = /scope/i.test(err) ? "<br>앱에 없는 권한을 요청했어요. 콘솔 앱 Scopes에 모두 켜 두거나 알려 주세요." : "";
+    return page(`로그인이 취소됐어요 (${err})${hint}`, 400);
+  }
   const r = await tokenRequest(env, { grant_type: "authorization_code", code, client_id: env.ST_CLIENT_ID!.trim(), redirect_uri: redirectUri(url.origin) });
   if (typeof r === "string") return page(`토큰 발급 실패: ${r}`, 502);
   const n = await deviceCount(env);

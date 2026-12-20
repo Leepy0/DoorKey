@@ -13,6 +13,8 @@ export interface Env {
   ANTHROPIC_API_KEY?: string;
   ST_CLIENT_ID?: string;
   ST_CLIENT_SECRET?: string;
+  // 선택: SmartThings 로그인 때 요청할 권한 목록 (기본 전체)
+  ST_SCOPE?: string;
   // 테스트용: SmartThings API 주소 바꾸기
   ST_API?: string;
   // 자연어 월 사용 한도 (USD, 기본 5)
