@@ -3,7 +3,7 @@
 //   응답 "ok <크기>" / "need <크기>"
 // APPS_SCRIPT_URL이 있으면 조각을 그대로 넘기고 그 응답을 ESP에 돌려준다 (Drive가 기준, 지금과 똑같이 쌓임).
 // 없으면 Worker가 날짜별 받은 크기를 직접 관리한다.
-import { type Env, safeEqual, text } from "./env";
+import { type Env, fixUrl, safeEqual, text } from "./env";
 import { addEvents, setTraceSize, traceSize, type EventRow } from "./store";
 
 // 리포트·상태에 쓰는 것만 D1에 둔다 (나머지는 Drive 원본에만)
@@ -26,7 +26,7 @@ export async function handleTrace(env: Env, req: Request, url: URL): Promise<Res
   let reply: string;
   let accepted: boolean; // 이 조각이 기록으로 받아들여졌는가 (이미 받은 것 포함)
   if (env.APPS_SCRIPT_URL) {
-    const fwd = new URL(env.APPS_SCRIPT_URL);
+    const fwd = new URL(fixUrl(env.APPS_SCRIPT_URL));
     fwd.searchParams.set("d", d);
     fwd.searchParams.set("off", String(off));
     const k = p.get("k");

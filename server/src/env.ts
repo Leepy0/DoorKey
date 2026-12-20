@@ -48,3 +48,11 @@ export function kstHour(ts: number): number {
 
 export const text = (body: string, status = 200) =>
   new Response(body, { status, headers: { "Content-Type": "text/plain; charset=utf-8" } });
+
+// 주소 앞에 https:// 가 빠졌으면 붙인다 (예: "ntfy.sh/토픽"), 앞뒤 공백·끝 / 제거
+export function fixUrl(u: string | undefined): string {
+  let s = (u || "").trim();
+  if (!s) return "";
+  if (!/^https?:\/\//i.test(s)) s = "https://" + s.replace(/^\/+/, "");
+  return s.replace(/\/+$/, "");
+}

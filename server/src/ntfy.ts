@@ -1,7 +1,7 @@
 // ESP 알림 받기: ESP는 알림 URL이 ntfy 토픽이라고 생각하고 보낸다 (펌웨어 Net.cpp sendNotify / sendNotifyLabel)
 //   일반 알림: POST /ntfy/<NTFY_PATH>  본문 = 글, 헤더 Title / Click / Authorization
 //   귀가 평가: POST /ntfy  JSON {topic: NTFY_PATH, title, message, tags, actions:[{label, body:"label <ep> <kind>"}]}
-import { type Env, bearer, safeEqual, text } from "./env";
+import { type Env, bearer, fixUrl, safeEqual, text } from "./env";
 import { broadcast, type Button } from "./telegram";
 import { addEvent, kvPut } from "./store";
 
@@ -74,7 +74,7 @@ async function fallback(env: Env, title: string, msg: string): Promise<void> {
   const headers: Record<string, string> = { Title: title, "Content-Type": "text/plain; charset=utf-8" };
   if (env.NTFY_TOKEN) headers.Authorization = `Bearer ${env.NTFY_TOKEN}`;
   try {
-    await fetch(env.NTFY_FALLBACK_URL, { method: "POST", headers, body: msg });
+    await fetch(fixUrl(env.NTFY_FALLBACK_URL), { method: "POST", headers, body: msg });
   } catch (e) {
     console.log(`ntfy 대체 전송 실패: ${e}`);
   }
@@ -85,7 +85,7 @@ export let lastCmdError = "";
 
 // ESP 명령 토픽에 한 줄 올린다 (ESP가 2분마다 읽음)
 export async function publishCmd(env: Env, cmd: string): Promise<boolean> {
-  const url = (env.NTFY_CMD_URL || "").trim().replace(/\/+$/, "");
+  const url = fixUrl(env.NTFY_CMD_URL);
   if (!url) {
     lastCmdError = "NTFY_CMD_URL 없음";
     return false;
