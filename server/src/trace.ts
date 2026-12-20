@@ -1,0 +1,87 @@
+// ESP 귀가 기록 받기: tools/apps-script/Code.gs 와 같은 규약
+//   POST /trace?d=YYYYMMDD&off=<바이트>&k=<비밀값>, 본문 = JSON Lines 조각
+//   응답 "ok <크기>" / "need <크기>"
+// APPS_SCRIPT_URL이 있으면 조각을 그대로 넘기고 그 응답을 ESP에 돌려준다 (Drive가 기준, 지금과 똑같이 쌓임).
+// 없으면 Worker가 날짜별 받은 크기를 직접 관리한다.
+import { type Env, safeEqual, text } from "./env";
+import { addEvents, setTraceSize, traceSize, type EventRow } from "./store";
+
+// 리포트·상태에 쓰는 것만 D1에 둔다 (나머지는 Drive 원본에만)
+const KEEP = new Set([
+  "arrive", "away", "unlock", "boot", "heap_reboot", "label", "stale", "beacon_stale", "tag_reject", "stblock", "stcalls",
+]);
+// 큰 필드는 D1에 안 넣음
+const DROP = ["curve", "c0", "params", "lock"];
+
+export async function handleTrace(env: Env, req: Request, url: URL): Promise<Response> {
+  const p = url.searchParams;
+  if (env.TRACE_KEY && !safeEqual(p.get("k"), env.TRACE_KEY)) return text("err key");
+  const d = p.get("d") || "";
+  if (!/^\d{8}$/.test(d)) return text("err d");
+  const off = parseInt(p.get("off") || "0", 10);
+  if (!Number.isFinite(off) || off < 0) return text("err off");
+  const body = new Uint8Array(await req.arrayBuffer());
+  const len = body.length;
+
+  let reply: string;
+  let accepted: boolean; // 이 조각이 기록으로 받아들여졌는가 (이미 받은 것 포함)
+  if (env.APPS_SCRIPT_URL) {
+    const fwd = new URL(env.APPS_SCRIPT_URL);
+    fwd.searchParams.set("d", d);
+    fwd.searchParams.set("off", String(off));
+    const k = p.get("k");
+    if (k) fwd.searchParams.set("k", k);
+    let r: Response;
+    try {
+      // Apps Script는 302로 결과 주소를 준다. fetch가 GET으로 따라간다 (ESP와 같은 동작)
+      r = await fetch(fwd.toString(), { method: "POST", body, redirect: "follow" });
+    } catch (e) {
+      return text(`upstream error ${e}`, 502);
+    }
+    if (r.status !== 200) return text(`upstream HTTP ${r.status}`, 502);
+    reply = (await r.text()).trim();
+    const m = /^ok (\d+)$/.exec(reply);
+    accepted = !!m && parseInt(m[1], 10) >= off + len;
+  } else {
+    const size = await traceSize(env.DB, d);
+    if (off + len <= size) {
+      reply = `ok ${size}`;
+      accepted = true;
+    } else if (off !== size) {
+      return text(`need ${size}`);
+    } else {
+      await setTraceSize(env.DB, d, size + len);
+      reply = `ok ${size + len}`;
+      accepted = true;
+    }
+  }
+
+  // 같은 조각이 다시 와도 (boot, n)이 같아 두 번 저장되지 않는다
+  if (accepted) await addEvents(env.DB, extract(new TextDecoder().decode(body)));
+  return text(reply);
+}
+
+export function extract(chunk: string): EventRow[] {
+  const rows: EventRow[] = [];
+  for (const line of chunk.split("\n")) {
+    const s = line.trim();
+    if (!s || s[0] !== "{") continue;
+    let o: any;
+    try {
+      o = JSON.parse(s);
+    } catch {
+      continue;
+    }
+    if (!o || !KEEP.has(o.ev)) continue;
+    for (const k of DROP) delete o[k];
+    rows.push({
+      ts: Number(o.ts) || 0,
+      ev: String(o.ev),
+      who: o.who != null ? String(o.who) : null,
+      boot: o.boot != null ? String(o.boot) : null,
+      n: Number.isFinite(o.n) ? o.n : null,
+      data: JSON.stringify(o),
+    });
+  }
+  return rows;
+}

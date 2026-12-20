@@ -1,0 +1,47 @@
+// DoorKey 텔레그램 집사 봇 — Cloudflare Worker 입구
+//   POST /tg            텔레그램 webhook
+//   GET  /setup?k=..    텔레그램 webhook 등록 (최초 1회)
+//   POST /ntfy/<경로>   ESP 일반 알림 (ntfy 형식)
+//   POST /ntfy          ESP 귀가 평가 알림 (ntfy JSON 형식)
+//   POST /trace         ESP 귀가 기록 (Apps Script 규약)
+//   GET  /health        살아 있음
+import { type Env, text } from "./env";
+import { handleTelegram, handleSetup } from "./bot";
+import { handleNtfyJson, handleNtfyText } from "./ntfy";
+import { handleTrace } from "./trace";
+import { buildReport } from "./report";
+import { send } from "./telegram";
+import { cleanup } from "./store";
+
+export default {
+  async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const url = new URL(req.url);
+    const path = url.pathname.replace(/\/+$/, "") || "/";
+    try {
+      if (req.method === "POST") {
+        if (path === "/tg") return await handleTelegram(env, req);
+        if (path === "/ntfy") return await handleNtfyJson(env, req, ctx);
+        if (path.startsWith("/ntfy/")) return await handleNtfyText(env, req, decodeURIComponent(path.slice(6)), ctx);
+        if (path === "/trace") return await handleTrace(env, req, url);
+      } else if (req.method === "GET") {
+        if (path === "/setup") return await handleSetup(env, url);
+        if (path === "/health") return text("ok");
+      }
+    } catch (e) {
+      console.log(`${req.method} ${path} 오류: ${e}`);
+      return text("error", 500);
+    }
+    return text("not found", 404);
+  },
+
+  async scheduled(ev: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    if (ev.cron === "0 0 * * MON") {
+      ctx.waitUntil(
+        (async () => {
+          await send(env, "주간 " + (await buildReport(env.DB, 7)));
+          await cleanup(env.DB);
+        })(),
+      );
+    }
+  },
+};

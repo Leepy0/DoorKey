@@ -1,0 +1,27 @@
+# DoorKey 텔레그램 집사 봇 (Cloudflare Worker)
+# database_id는 배포 워크플로가 채운다 (.github/workflows/worker.yml). 직접 배포할 때는 `wrangler d1 create doorkey-bot` 결과를 넣는다
+name = "doorkey-bot"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "doorkey-bot"
+database_id = "__D1_ID__"
+migrations_dir = "migrations"
+
+[triggers]
+# 월요일 00:00 UTC = 월요일 09:00 KST 주간 리포트
+crons = ["0 0 * * MON"]
+
+# 비밀값 (Cloudflare 대시보드 › Workers › doorkey-bot › Settings › Variables and Secrets 에서 넣음, 레포에 두지 않음)
+#   TG_TOKEN       텔레그램 봇 토큰 (BotFather)
+#   TG_SECRET      webhook 확인용 임의 문자열 (영문·숫자·_- 32자 이상 권장)
+#   TG_CHAT_ID     허용할 본인 chat id (비우면 /whoami 만 응답)
+#   NTFY_PATH      ESP 알림 URL 끝에 붙일 비밀 경로 (https://<worker>/ntfy/<NTFY_PATH>)
+#   NTFY_TOKEN     ESP 웹 UI의 ntfy 토큰과 같은 값 (선택)
+#   NTFY_CMD_URL   ESP 웹 UI의 'ntfy로 명령 받기' URL과 같은 값
+#   TRACE_KEY      ESP 귀가 기록 URL의 k= 값 (Apps Script KEY와 같은 값)
+#   APPS_SCRIPT_URL  기존 Apps Script 웹 앱 URL (k 없이). 있으면 기록 원본을 그대로 넘겨 Drive 보관 유지
+#   NTFY_FALLBACK_URL  텔레그램 전송 실패 시 대신 보낼 ntfy 토픽 URL (선택)

@@ -8,3 +8,7 @@ firmware/DoorKey/build/
 .DS_Store
 Thumbs.db
 .vscode/
+
+server/node_modules/
+server/.dev.vars
+server/.wrangler/
