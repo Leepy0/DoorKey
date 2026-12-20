@@ -1,7 +1,7 @@
 // 텔레그램 webhook 처리. 본인 chat id만 받는다
 import { type Env, safeEqual, text } from "./env";
 import { broadcast, chatIds, reply, tg, type Sent } from "./telegram";
-import { publishCmd, KIND_KO } from "./ntfy";
+import { publishCmd, KIND_KO, lastCmdError } from "./ntfy";
 import { addEvent, kvGet, kvPut, kvTake } from "./store";
 import { buildReport, buildStatus } from "./report";
 
@@ -73,7 +73,7 @@ async function onMessage(env: Env, m: any): Promise<void> {
       const sub = (args[0] || "status").toLowerCase();
       if (sub === "status" || sub === "check") {
         const ok = await publishCmd(env, sub);
-        await reply(env, chatId, ok ? `ESP에 '${sub}' 보냄 — 2분 안에 답이 옵니다.` : "명령 토픽(NTFY_CMD_URL)이 없거나 전송 실패");
+        await reply(env, chatId, ok ? `ESP에 '${sub}' 보냄 — 2분 안에 답이 옵니다.` : `ESP 명령 전송 실패 — ${lastCmdError}`);
         return;
       }
       if (CONFIRM[sub]) {
@@ -117,7 +117,7 @@ async function onCallback(env: Env, q: any): Promise<void> {
       note = `→ 평가: ${already}`;
     } else {
       const ok = await publishCmd(env, `label ${a} ${b}`);
-      answer = ok ? "기록 요청함 (2분 안에 ESP 반영)" : "명령 토픽 전송 실패";
+      answer = ok ? "기록 요청함 (2분 안에 ESP 반영)" : `전송 실패: ${lastCmdError}`.slice(0, 190);
       if (ok) {
         const done = `${KIND_KO[b] ?? b} (${who(q.from)})`;
         note = `→ 평가: ${done}`;
@@ -147,7 +147,7 @@ async function onCallback(env: Env, q: any): Promise<void> {
       if (job.esp && CONFIRM[job.esp]) {
         const ok = await publishCmd(env, job.esp);
         answer = ok ? "보냄" : "전송 실패";
-        note = ok ? `→ ESP에 '${job.esp}' 보냄 (2분 안에 실행)` : "→ 전송 실패";
+        note = ok ? `→ ESP에 '${job.esp}' 보냄 (2분 안에 실행)` : `→ 전송 실패: ${lastCmdError}`;
         await addEvent(env.DB, "esp_cmd", { cmd: job.esp, ok }, who(q.from));
       }
     }

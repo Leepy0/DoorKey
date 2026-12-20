@@ -80,17 +80,30 @@ async function fallback(env: Env, title: string, msg: string): Promise<void> {
   }
 }
 
+// 마지막 명령 전송 실패 이유 (텔레그램 답에 보여 준다)
+export let lastCmdError = "";
+
 // ESP 명령 토픽에 한 줄 올린다 (ESP가 2분마다 읽음)
 export async function publishCmd(env: Env, cmd: string): Promise<boolean> {
-  if (!env.NTFY_CMD_URL) return false;
+  const url = (env.NTFY_CMD_URL || "").trim().replace(/\/+$/, "");
+  if (!url) {
+    lastCmdError = "NTFY_CMD_URL 없음";
+    return false;
+  }
   const headers: Record<string, string> = { "Content-Type": "text/plain; charset=utf-8" };
-  if (env.NTFY_TOKEN) headers.Authorization = `Bearer ${env.NTFY_TOKEN}`;
+  const tok = (env.NTFY_TOKEN || "").trim();
+  if (tok) headers.Authorization = `Bearer ${tok}`;
   try {
-    const r = await fetch(env.NTFY_CMD_URL, { method: "POST", headers, body: cmd });
-    if (!r.ok) console.log(`ntfy 명령 전송 실패 HTTP ${r.status}`);
+    const r = await fetch(url, { method: "POST", headers, body: cmd });
+    if (!r.ok) {
+      const t = (await r.text().catch(() => "")).slice(0, 160);
+      lastCmdError = `ntfy HTTP ${r.status} ${t}`.trim();
+      console.log(`ntfy 명령 전송 실패: ${lastCmdError}`);
+    } else lastCmdError = "";
     return r.ok;
   } catch (e) {
-    console.log(`ntfy 명령 전송 실패: ${e}`);
+    lastCmdError = `연결 실패: ${String(e).slice(0, 160)}`;
+    console.log(`ntfy 명령 전송 실패: ${lastCmdError}`);
     return false;
   }
 }
