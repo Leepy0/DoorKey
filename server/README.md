@@ -4,6 +4,7 @@ ESP는 그대로 두고, 알림·귀가 기록을 이 Worker가 받아 텔레그
 
 - ESP 알림(ntfy 형식) → 텔레그램. 귀가 평가 버튼은 텔레그램 버튼으로, 누르면 ntfy 명령 토픽에 `label …`
 - ESP 귀가 기록(Apps Script 형식) → D1 저장 + 기존 Apps Script로 그대로 전달(Drive 유지)
+- 가족 여러 명: TG_CHAT_ID에 쉼표로 (알림은 모두에게, 평가 버튼은 먼저 누른 사람 것만, 확인 버튼은 요청한 사람만)
 - 명령: `/status` `/report [일수]` `/esp status|check|update|reboot` (update·reboot는 확인 버튼)
 - 매주 월요일 09:00 KST 귀가 리포트
 

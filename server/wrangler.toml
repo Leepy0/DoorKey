@@ -18,7 +18,7 @@ crons = ["0 0 * * MON"]
 # 비밀값 (Cloudflare 대시보드 › Workers › doorkey-bot › Settings › Variables and Secrets 에서 넣음, 레포에 두지 않음)
 #   TG_TOKEN       텔레그램 봇 토큰 (BotFather)
 #   TG_SECRET      webhook 확인용 임의 문자열 (영문·숫자·_- 32자 이상 권장)
-#   TG_CHAT_ID     허용할 본인 chat id (비우면 /whoami 만 응답)
+#   TG_CHAT_ID     허용할 chat id, 쉼표로 여러 개 (본인,배우자 또는 그룹 id). 알림은 전원에게, 목록 밖에는 /whoami 만 응답
 #   NTFY_PATH      ESP 알림 URL 끝에 붙일 비밀 경로 (https://<worker>/ntfy/<NTFY_PATH>)
 #   NTFY_TOKEN     ESP 웹 UI의 ntfy 토큰과 같은 값 (선택)
 #   NTFY_CMD_URL   ESP 웹 UI의 'ntfy로 명령 받기' URL과 같은 값

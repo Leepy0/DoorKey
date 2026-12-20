@@ -2,8 +2,8 @@
 //   일반 알림: POST /ntfy/<NTFY_PATH>  본문 = 글, 헤더 Title / Click / Authorization
 //   귀가 평가: POST /ntfy  JSON {topic: NTFY_PATH, title, message, tags, actions:[{label, body:"label <ep> <kind>"}]}
 import { type Env, bearer, safeEqual, text } from "./env";
-import { send, type Button } from "./telegram";
-import { addEvent } from "./store";
+import { broadcast, type Button } from "./telegram";
+import { addEvent, kvPut } from "./store";
 
 function authorized(env: Env, req: Request, topic: string): boolean {
   if (!env.NTFY_PATH || !safeEqual(topic, env.NTFY_PATH)) return false;
@@ -23,7 +23,7 @@ export async function handleNtfyText(env: Env, req: Request, topic: string, ctx:
   const title = req.headers.get("Title") || "DoorKey";
   const click = req.headers.get("Click") || "";
   const body = click ? `${msg}\n${click}` : msg;
-  const ok = await send(env, title === "DoorKey" ? body : `${title}\n${body}`);
+  const ok = (await broadcast(env, title === "DoorKey" ? body : `${title}\n${body}`)).length > 0;
   if (!ok) await fallback(env, title, msg);
   ctx.waitUntil(addEvent(env.DB, "ntfy", { title, msg }).catch(() => {}));
   return ok || env.NTFY_FALLBACK_URL ? ntfyOk() : text("telegram failed", 502);
@@ -56,7 +56,10 @@ export async function handleNtfyJson(env: Env, req: Request, ctx: ExecutionConte
     ep = m[1];
     row.push({ text: String(a.label ?? KIND_KO[m[2]] ?? m[2]).slice(0, 20), callback_data: `lb ${m[1]} ${m[2]}` });
   }
-  const ok = await send(env, `${title}\n${msg}`, row.length ? [row] : undefined);
+  const sent = await broadcast(env, `${title}\n${msg}`, row.length ? [row] : undefined);
+  const ok = sent.length > 0;
+  // 여러 사람이 받았으면 한 사람이 누를 때 모두의 버튼을 지우려고 보낸 메시지를 기억한다
+  if (ep && sent.length) ctx.waitUntil(kvPut(env.DB, `lbmsg:${ep}`, JSON.stringify(sent), 7 * 86400).catch(() => {}));
   if (!ok) await fallback(env, title, msg);
   // 귀가 알림은 실시간 귀가 신호로도 쓴다 (세탁 알림 연동용). opened = '일찍' 버튼이 있으면 열린 귀가
   if (ep) {

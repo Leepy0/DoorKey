@@ -10,7 +10,7 @@ import { handleTelegram, handleSetup } from "./bot";
 import { handleNtfyJson, handleNtfyText } from "./ntfy";
 import { handleTrace } from "./trace";
 import { buildReport } from "./report";
-import { send } from "./telegram";
+import { broadcast } from "./telegram";
 import { cleanup } from "./store";
 
 export default {
@@ -38,7 +38,7 @@ export default {
     if (ev.cron === "0 0 * * MON") {
       ctx.waitUntil(
         (async () => {
-          await send(env, "주간 " + (await buildReport(env.DB, 7)));
+          await broadcast(env, "주간 " + (await buildReport(env.DB, 7)));
           await cleanup(env.DB);
         })(),
       );

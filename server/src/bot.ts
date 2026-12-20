@@ -1,8 +1,8 @@
 // 텔레그램 webhook 처리. 본인 chat id만 받는다
 import { type Env, safeEqual, text } from "./env";
-import { send, tg } from "./telegram";
+import { broadcast, chatIds, reply, tg, type Sent } from "./telegram";
 import { publishCmd, KIND_KO } from "./ntfy";
-import { addEvent, kvPut, kvTake } from "./store";
+import { addEvent, kvGet, kvPut, kvTake } from "./store";
 import { buildReport, buildStatus } from "./report";
 
 const HELP = [
@@ -37,8 +37,8 @@ export async function handleTelegram(env: Env, req: Request): Promise<Response> 
 }
 
 function allowed(env: Env, chatId: unknown): boolean {
-  // 개인 채팅이면 chat id = 본인 user id
-  return !!env.TG_CHAT_ID && String(chatId) === env.TG_CHAT_ID;
+  // 개인 채팅이면 chat id = 그 사람 user id. 그룹을 넣으면 그 그룹 안 누구나
+  return chatIds(env).includes(String(chatId));
 }
 
 async function onMessage(env: Env, m: any): Promise<void> {
@@ -48,38 +48,38 @@ async function onMessage(env: Env, m: any): Promise<void> {
   const cmd = cmd0.replace(/@\w+$/, "").toLowerCase();
 
   if (!allowed(env, chatId)) {
-    // 처음 설정할 때 본인 chat id를 알 수 있게. 허용 id가 이미 있으면 남에게는 아무 말도 안 함
-    if (!env.TG_CHAT_ID && cmd === "/whoami") await send(env, `chat id: ${chatId}\nCloudflare 비밀값 TG_CHAT_ID에 넣으세요.`, undefined, chatId);
+    // 가족을 추가할 때 그 사람 chat id를 알 수 있게 /whoami만 답한다 (자기 id만 알려 줌, 다른 정보 없음)
+    if (cmd === "/whoami") await reply(env, chatId, `chat id: ${chatId}\n허용하려면 Cloudflare 비밀값 TG_CHAT_ID에 쉼표로 추가하세요.`);
     return;
   }
 
   switch (cmd) {
     case "/start":
     case "/help":
-      await send(env, HELP);
+      await reply(env, chatId, HELP);
       return;
     case "/whoami":
-      await send(env, `chat id: ${chatId} (허용됨)`);
+      await reply(env, chatId, `chat id: ${chatId} (허용됨)`);
       return;
     case "/status":
-      await send(env, await buildStatus(env.DB));
+      await reply(env, chatId, await buildStatus(env.DB));
       return;
     case "/report": {
       const days = Math.min(Math.max(parseInt(args[0] || "7", 10) || 7, 1), 92);
-      await send(env, await buildReport(env.DB, days));
+      await reply(env, chatId, await buildReport(env.DB, days));
       return;
     }
     case "/esp": {
       const sub = (args[0] || "status").toLowerCase();
       if (sub === "status" || sub === "check") {
         const ok = await publishCmd(env, sub);
-        await send(env, ok ? `ESP에 '${sub}' 보냄 — 2분 안에 답이 옵니다.` : "명령 토픽(NTFY_CMD_URL)이 없거나 전송 실패");
+        await reply(env, chatId, ok ? `ESP에 '${sub}' 보냄 — 2분 안에 답이 옵니다.` : "명령 토픽(NTFY_CMD_URL)이 없거나 전송 실패");
         return;
       }
       if (CONFIRM[sub]) {
         const nonce = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
-        await kvPut(env.DB, `confirm:${nonce}`, JSON.stringify({ esp: sub }), CONFIRM_TTL);
-        await send(env, `${CONFIRM[sub]} (${CONFIRM_TTL}초 안에 눌러 주세요)`, [
+        await kvPut(env.DB, `confirm:${nonce}`, JSON.stringify({ esp: sub, by: m.from?.id ?? null }), CONFIRM_TTL);
+        await reply(env, chatId, `${CONFIRM[sub]} (${CONFIRM_TTL}초 안에 눌러 주세요)`, [
           [
             { text: "실행", callback_data: `ok ${nonce}` },
             { text: "취소", callback_data: `no ${nonce}` },
@@ -87,12 +87,12 @@ async function onMessage(env: Env, m: any): Promise<void> {
         ]);
         return;
       }
-      await send(env, "모르는 ESP 명령. /esp status|check|update|reboot");
+      await reply(env, chatId, "모르는 ESP 명령. /esp status|check|update|reboot");
       return;
     }
     default:
       // 자연어(Claude)는 다음 단계에서 붙인다
-      await send(env, "아직 정해진 명령만 알아들어요.\n" + HELP);
+      await reply(env, chatId, "아직 정해진 명령만 알아들어요.\n" + HELP);
   }
 }
 
@@ -109,10 +109,25 @@ async function onCallback(env: Env, q: any): Promise<void> {
 
   if (kind === "lb" && a && b) {
     // 귀가 평가 → ESP 명령 토픽에 'label <ep> <kind>' (ESP가 귀가 기록에 남김)
-    const ok = await publishCmd(env, `label ${a} ${b}`);
-    answer = ok ? "기록 요청함 (2분 안에 ESP 반영)" : "명령 토픽 전송 실패";
-    if (ok) note = `→ 평가: ${KIND_KO[b] ?? b}`;
-    await addEvent(env.DB, "label_tg", { ep: a, kind: b, ok });
+    // 여러 명이 받은 알림이면 먼저 누른 사람 것만 (나머지 사람 버튼은 지운다)
+    const others = await kvTake(env.DB, `lbmsg:${a}`);
+    const already = await kvGet(env.DB, `lbdone:${a}`);
+    if (already) {
+      answer = `이미 평가됨: ${already}`;
+      note = `→ 평가: ${already}`;
+    } else {
+      const ok = await publishCmd(env, `label ${a} ${b}`);
+      answer = ok ? "기록 요청함 (2분 안에 ESP 반영)" : "명령 토픽 전송 실패";
+      if (ok) {
+        const done = `${KIND_KO[b] ?? b} (${who(q.from)})`;
+        note = `→ 평가: ${done}`;
+        await kvPut(env.DB, `lbdone:${a}`, done, 7 * 86400);
+        for (const m of (others ? (JSON.parse(others) as Sent[]) : []).filter((m) => String(m.chat_id) !== String(chatId))) {
+          await tg(env, "editMessageText", { chat_id: m.chat_id, message_id: m.message_id, text: `${q.message?.text ?? ""}\n${note}`.slice(0, 4000) });
+        }
+      }
+      await addEvent(env.DB, "label_tg", { ep: a, kind: b, ok }, who(q.from));
+    }
   } else if ((kind === "ok" || kind === "no") && a) {
     const v = await kvTake(env.DB, `confirm:${a}`);
     if (!v) {
@@ -123,11 +138,17 @@ async function onCallback(env: Env, q: any): Promise<void> {
       note = "→ 취소";
     } else {
       const job = JSON.parse(v);
+      if (job.by != null && String(job.by) !== String(q.from?.id)) {
+        // 그룹에서 요청한 사람이 아닌 사람이 누름: 다시 쓸 수 있게 되돌려 둔다
+        await kvPut(env.DB, `confirm:${a}`, v, CONFIRM_TTL);
+        await tg(env, "answerCallbackQuery", { callback_query_id: q.id, text: "요청한 사람만 누를 수 있어요" });
+        return;
+      }
       if (job.esp && CONFIRM[job.esp]) {
         const ok = await publishCmd(env, job.esp);
         answer = ok ? "보냄" : "전송 실패";
         note = ok ? `→ ESP에 '${job.esp}' 보냄 (2분 안에 실행)` : "→ 전송 실패";
-        await addEvent(env.DB, "esp_cmd", { cmd: job.esp, ok });
+        await addEvent(env.DB, "esp_cmd", { cmd: job.esp, ok }, who(q.from));
       }
     }
   }
@@ -141,6 +162,8 @@ async function onCallback(env: Env, q: any): Promise<void> {
     });
   }
 }
+
+const who = (f: any) => String(f?.first_name || f?.username || f?.id || "?").slice(0, 20);
 
 // 최초 1회: 텔레그램에 webhook 주소와 명령 목록 등록. GET /setup?k=<TG_SECRET>
 export async function handleSetup(env: Env, url: URL): Promise<Response> {
@@ -163,11 +186,11 @@ export async function handleSetup(env: Env, url: URL): Promise<Response> {
   const lines = [
     `webhook: ${hook.ok ? "등록됨" : "실패 " + (hook.description ?? "")}`,
     `명령 목록: ${cmds.ok ? "등록됨" : "실패"}`,
-    `TG_CHAT_ID: ${env.TG_CHAT_ID ? "있음" : "없음 — 봇에게 /whoami 를 보내 확인 후 넣으세요"}`,
+    `TG_CHAT_ID: ${chatIds(env).length ? `${chatIds(env).length}개` : "없음 — 봇에게 /whoami 를 보내 확인 후 넣으세요"}`,
     `NTFY_CMD_URL: ${env.NTFY_CMD_URL ? "있음" : "없음 (ESP 명령·평가 버튼 안 됨)"}`,
     `APPS_SCRIPT_URL: ${env.APPS_SCRIPT_URL ? "있음 (Drive 유지)" : "없음 (기록은 Worker에만)"}`,
     missing.length ? `빠진 비밀값: ${missing.join(", ")}` : "필수 비밀값 모두 있음",
   ];
-  if (hook.ok && env.TG_CHAT_ID) await send(env, "DoorKey 집사 봇 연결됨. /help");
+  if (hook.ok) await broadcast(env, "DoorKey 집사 봇 연결됨. /help");
   return text(lines.join("\n"));
 }
