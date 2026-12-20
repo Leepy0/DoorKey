@@ -10,6 +10,13 @@ export interface Env {
   TRACE_KEY?: string;
   APPS_SCRIPT_URL?: string;
   NTFY_FALLBACK_URL?: string;
+  ANTHROPIC_API_KEY?: string;
+  ST_CLIENT_ID?: string;
+  ST_CLIENT_SECRET?: string;
+  // 자연어 월 사용 한도 (USD, 기본 5)
+  CLAUDE_MONTHLY_USD?: string;
+  // 테스트용: Claude API 주소 바꾸기
+  ANTHROPIC_BASE_URL?: string;
   // 테스트용: 텔레그램 API 주소 바꾸기 (기본 https://api.telegram.org)
   TG_API?: string;
 }

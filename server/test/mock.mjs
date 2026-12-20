@@ -17,6 +17,19 @@ http.createServer((req, res) => {
       if (off + len <= size) out = "ok " + size; else if (off !== size) out = "need " + size; else { sizes[d] = size + len; out = "ok " + sizes[d]; }
       res.writeHead(302, { Location: "http://127.0.0.1:9999/asr?t=" + encodeURIComponent(out) }); res.end(); return;
     }
+    if (u.pathname === "/v1/messages") {
+      // 가짜 Claude: 도구 결과가 없으면 질문에 따라 도구를 부르고, 있으면 그 결과로 답한다
+      const j = JSON.parse(body.toString());
+      const last = j.messages[j.messages.length - 1];
+      const usage = { input_tokens: 1000, output_tokens: 100 };
+      res.setHeader("Content-Type", "application/json");
+      const mk = (content, stop) => JSON.stringify({ id: "msg_1", type: "message", role: "assistant", model: j.model, content, stop_reason: stop, usage });
+      if (Array.isArray(last.content) && last.content[0]?.type === "tool_result") { res.end(mk([{ type: "text", text: "도구 결과: " + String(last.content[0].content).slice(0, 80) }], "end_turn")); return; }
+      const q = String(last.content);
+      const tool = q.includes("재부팅") ? ["request_esp_admin", { action: "reboot" }] : q.includes("누가") ? ["home_status", {}] : null;
+      if (tool) { res.end(mk([{ type: "tool_use", id: "tu_1", name: tool[0], input: tool[1] }], "tool_use")); return; }
+      res.end(mk([{ type: "text", text: "안녕하세요 (모델 " + j.model + ", 도구 " + j.tools.length + "개, 기록 " + j.messages.length + ")" }], "end_turn")); return;
+    }
     if (u.pathname === "/asr") { res.end(u.searchParams.get("t")); return; }
     res.end("{}");
   });

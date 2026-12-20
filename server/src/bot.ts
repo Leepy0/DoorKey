@@ -4,6 +4,8 @@ import { broadcast, chatIds, reply, tg, type Sent } from "./telegram";
 import { publishCmd, KIND_KO, lastCmdError } from "./ntfy";
 import { addEvent, kvGet, kvPut, kvTake } from "./store";
 import { buildEspStatus, buildReport, buildStatus } from "./report";
+import { askClaude, monthlyCost } from "./claude";
+import { buildStDevices } from "./st";
 
 const HELP = [
   "DoorKey 집사 봇",
@@ -12,6 +14,9 @@ const HELP = [
   "/esp status 봇이 아는 ESP 소식을 바로 + ESP에게도 확인 (15초~1분)",
   "/esp check 새 펌웨어 확인",
   "/esp update|reboot 확인 버튼을 누르면 실행",
+  "/st SmartThings 기기 목록",
+  "/usage 이번 달 자연어(Claude) 사용 금액",
+  "명령 말고 그냥 말로 물어봐도 돼요 (예: 오늘 누가 들어왔어?, ESP 재부팅해 줘)",
   "매주 월요일 09:00에 지난주 귀가 리포트를 보냅니다.",
 ].join("\n");
 
@@ -19,7 +24,7 @@ const HELP = [
 const CONFIRM: Record<string, string> = { update: "ESP에 새 펌웨어를 설치할까요?", reboot: "ESP를 재부팅할까요?" };
 const CONFIRM_TTL = 60;
 
-export async function handleTelegram(env: Env, req: Request): Promise<Response> {
+export async function handleTelegram(env: Env, req: Request, ctx: ExecutionContext): Promise<Response> {
   if (!safeEqual(req.headers.get("X-Telegram-Bot-Api-Secret-Token"), env.TG_SECRET)) return text("not found", 404);
   let u: any;
   try {
@@ -27,13 +32,17 @@ export async function handleTelegram(env: Env, req: Request): Promise<Response> 
   } catch {
     return text("ok");
   }
-  try {
-    if (u.callback_query) await onCallback(env, u.callback_query);
-    else if (u.message?.text) await onMessage(env, u.message);
-  } catch (e) {
-    console.log(`처리 오류: ${e}`);
-  }
-  // 텔레그램은 200이 아니면 같은 업데이트를 계속 다시 보낸다
+  // 바로 200을 돌려주고 처리는 뒤에서 (Claude 답이 몇 초 걸려도 텔레그램이 같은 걸 다시 보내지 않게)
+  ctx.waitUntil(
+    (async () => {
+      try {
+        if (u.callback_query) await onCallback(env, u.callback_query);
+        else if (u.message?.text) await onMessage(env, u.message);
+      } catch (e) {
+        console.log(`처리 오류: ${e}`);
+      }
+    })(),
+  );
   return text("ok");
 }
 
@@ -86,23 +95,42 @@ async function onMessage(env: Env, m: any): Promise<void> {
         return;
       }
       if (CONFIRM[sub]) {
-        const nonce = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
-        await kvPut(env.DB, `confirm:${nonce}`, JSON.stringify({ esp: sub, by: m.from?.id ?? null }), CONFIRM_TTL);
-        await reply(env, chatId, `${CONFIRM[sub]} (${CONFIRM_TTL}초 안에 눌러 주세요)`, [
-          [
-            { text: "실행", callback_data: `ok ${nonce}` },
-            { text: "취소", callback_data: `no ${nonce}` },
-          ],
-        ]);
+        await askConfirm(env, chatId, m.from?.id, sub);
         return;
       }
       await reply(env, chatId, "모르는 ESP 명령. /esp status|check|update|reboot");
       return;
     }
-    default:
-      // 자연어(Claude)는 다음 단계에서 붙인다
-      await reply(env, chatId, "아직 정해진 명령만 알아들어요.\n" + HELP);
+    case "/st":
+      await reply(env, chatId, await buildStDevices(env));
+      return;
+    case "/usage": {
+      const cap = parseFloat(env.CLAUDE_MONTHLY_USD || "") || 5;
+      await reply(env, chatId, `이번 달 자연어 사용: $${(await monthlyCost(env)).toFixed(4)} / 한도 $${cap}`);
+      return;
+    }
+    default: {
+      if (cmd.startsWith("/")) {
+        await reply(env, chatId, "모르는 명령이에요.\n" + HELP);
+        return;
+      }
+      await tg(env, "sendChatAction", { chat_id: chatId, action: "typing" });
+      const ans = await askClaude(env, { chatId, askConfirm: (a) => askConfirm(env, chatId, m.from?.id, a) }, t);
+      await reply(env, chatId, ans);
+    }
   }
+}
+
+async function askConfirm(env: Env, chatId: string | number, fromId: unknown, sub: string): Promise<void> {
+  if (!CONFIRM[sub]) return;
+  const nonce = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
+  await kvPut(env.DB, `confirm:${nonce}`, JSON.stringify({ esp: sub, by: fromId ?? null }), CONFIRM_TTL);
+  await reply(env, chatId, `${CONFIRM[sub]} (${CONFIRM_TTL}초 안에 눌러 주세요)`, [
+    [
+      { text: "실행", callback_data: `ok ${nonce}` },
+      { text: "취소", callback_data: `no ${nonce}` },
+    ],
+  ]);
 }
 
 async function onCallback(env: Env, q: any): Promise<void> {
@@ -189,6 +217,8 @@ export async function handleSetup(env: Env, url: URL): Promise<Response> {
       { command: "status", description: "누가 집에 있는지" },
       { command: "report", description: "귀가 기록 요약" },
       { command: "esp", description: "ESP 명령 (status/check/update/reboot)" },
+      { command: "st", description: "SmartThings 기기 목록" },
+      { command: "usage", description: "이번 달 자연어 사용 금액" },
       { command: "help", description: "도움말" },
     ],
   });
@@ -198,6 +228,8 @@ export async function handleSetup(env: Env, url: URL): Promise<Response> {
     `TG_CHAT_ID: ${chatIds(env).length ? `${chatIds(env).length}개` : "없음 — 봇에게 /whoami 를 보내 확인 후 넣으세요"}`,
     `NTFY_CMD_URL: ${env.NTFY_CMD_URL ? "있음" : "없음 (ESP 명령·평가 버튼 안 됨)"}`,
     `APPS_SCRIPT_URL: ${env.APPS_SCRIPT_URL ? "있음 (Drive 유지)" : "없음 (기록은 Worker에만)"}`,
+    `ANTHROPIC_API_KEY: ${env.ANTHROPIC_API_KEY ? "있음 (자연어 켜짐)" : "없음 (자연어 꺼짐)"}`,
+    `ST_CLIENT_ID/SECRET: ${env.ST_CLIENT_ID && env.ST_CLIENT_SECRET ? `있음 → 로그인: ${url.origin}/st/login?k=(TG_SECRET)` : "없음 (SmartThings 꺼짐)"}`,
     missing.length ? `빠진 비밀값: ${missing.join(", ")}` : "필수 비밀값 모두 있음",
   ];
   if (hook.ok) await broadcast(env, "DoorKey 집사 봇 연결됨. /help");

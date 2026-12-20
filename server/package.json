@@ -12,5 +12,8 @@
     "typescript": "^7.1.2",
     "wrangler": "^4.176.0"
   },
-  "private": true
+  "private": true,
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.23.0"
+  }
 }
