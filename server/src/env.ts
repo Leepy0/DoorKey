@@ -17,7 +17,7 @@ export interface Env {
   ST_SCOPE?: string;
   // 테스트용: SmartThings API 주소 바꾸기
   ST_API?: string;
-  // 자연어 사용 한도 (USD): 하루 기본 5, 한 달 기본 100
+  // 자연어 사용 한도 (USD): 하루 기본 5, 한 달 기본 20
   CLAUDE_DAILY_USD?: string;
   CLAUDE_MONTHLY_USD?: string;
   // 테스트용: Claude API 주소 바꾸기

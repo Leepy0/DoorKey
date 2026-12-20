@@ -16,7 +16,7 @@ const MAX_STEPS = 6; // 도구 왕복 최대 횟수
 const HISTORY_TURNS = 6; // 기억할 대화 (질문+답 쌍)
 const HISTORY_TTL = 3600; // 1시간 지나면 대화 맥락 잊음
 const DEFAULT_DAILY_USD = 5; // KST 자정 기준
-const DEFAULT_MONTHLY_USD = 100;
+const DEFAULT_MONTHLY_USD = 20;
 
 const SYSTEM = `너는 한 가정의 텔레그램 집사 봇 "DoorKey"다. 가족이 한국어로 묻는다.
 집 현관은 ESP32가 휴대폰 블루투스로 귀가를 감지해 SmartThings 도어락을 연다. 너는 그 기록을 보고 답하고, 정해진 ESP 관리 명령만 보낼 수 있다.
