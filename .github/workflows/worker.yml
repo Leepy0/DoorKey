@@ -55,3 +55,13 @@ jobs:
       - name: 설정된 비밀값 이름 (값은 안 보임)
         if: github.event_name != 'pull_request'
         run: npx wrangler secret list --format json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).map(x=>x.name).join(", ")||"없음"))'
+      - name: 저장된 기록 요약 (읽기만)
+        if: github.event_name != 'pull_request'
+        run: |
+          id=$(npx wrangler d1 list --json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const d=JSON.parse(s).find(x=>x.name==="doorkey-bot");process.stdout.write(d?d.uuid:"")})')
+          [ -n "$id" ] || { echo "D1 없음"; exit 0; }
+          sed -i "s/__D1_ID__/$id/" wrangler.toml
+          q() { npx wrangler d1 execute doorkey-bot --remote --json --command "$1" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{for(const r of JSON.parse(s)[0].results)console.log(JSON.stringify(r))})'; }
+          echo "== 이벤트 종류별 개수·최근 시각"; q "SELECT ev, COUNT(*) n, datetime(MAX(ts),'unixepoch','+9 hours') last_kst FROM events GROUP BY ev ORDER BY n DESC"
+          echo "== 날짜별 받은 바이트 (Apps Script 없을 때만)"; q "SELECT day, size FROM trace_off ORDER BY day DESC LIMIT 5"
+          echo "== ESP 마지막 소식"; q "SELECT k, v FROM kv WHERE k IN ('esp_seen')"
