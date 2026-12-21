@@ -26,9 +26,22 @@ type St = {
 const KIND_CAPS = ["washerOperatingState", "dryerOperatingState"];
 
 export async function laundryTick(env: Env): Promise<void> {
+  try {
+    await tick(env);
+  } catch (e) {
+    await kvPut(env.DB, "laundry_last", JSON.stringify({ ts: now(), err: String(e).slice(0, 200) }), 86400);
+    throw e;
+  }
+}
+
+async function tick(env: Env): Promise<void> {
   const l = await deviceList(env);
+  const devs = (l.items ?? []).filter((d) => d.caps.some((c) => KIND_CAPS.includes(c)));
+  // 진단: 마지막 확인 (10분에 한 번만 기록)
+  const last = JSON.parse((await kvGet(env.DB, "laundry_last")) || "{}");
+  if (!last.ts || now() - last.ts > 600 || last.err)
+    await kvPut(env.DB, "laundry_last", JSON.stringify({ ts: now(), devs: devs.map((d) => d.name), err: l.err ?? null }), 86400);
   if (!l.items) return;
-  const devs = l.items.filter((d) => d.caps.some((c) => KIND_CAPS.includes(c)));
   const t = now();
   for (const d of devs) {
     const key = `ldr:${d.id}`;

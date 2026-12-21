@@ -15,7 +15,7 @@ import { handleTrace } from "./trace";
 import { handleStCallback, handleStLogin } from "./st";
 import { buildReport } from "./report";
 import { broadcast } from "./telegram";
-import { cleanup } from "./store";
+import { cleanup, kvPut } from "./store";
 import { laundryTick } from "./laundry";
 
 export default {
@@ -44,6 +44,7 @@ export default {
   },
 
   async scheduled(ev: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    await kvPut(env.DB, "cron_last", JSON.stringify({ ts: Math.floor(Date.now() / 1000), cron: ev.cron }), 86400).catch(() => {});
     if (ev.cron === "* * * * *") {
       // 세탁 알림: SmartThings 로그인돼 있을 때만 (기기마다 다음 조회 시각이 돼야 실제로 조회)
       if (env.ST_CLIENT_ID) ctx.waitUntil(laundryTick(env).catch((e) => console.log(`세탁 확인 오류: ${e}`)));
