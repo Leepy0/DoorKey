@@ -66,5 +66,5 @@ jobs:
           echo "== 날짜별 받은 바이트 (Apps Script 없을 때만)"; q "SELECT day, size FROM trace_off ORDER BY day DESC LIMIT 5"
           echo "== ESP 마지막 소식"; q "SELECT k, v FROM kv WHERE k IN ('esp_seen','esp_status','trace_last')"
           echo "== 사용량 (봇 ST 호출·Claude 비용)"; q "SELECT k, v FROM kv WHERE k LIKE 'st_calls:%' OR k LIKE 'claude_cost:%'"
-          echo "== 세탁 알림 상태"; q "SELECT k, v FROM kv WHERE k LIKE 'ldr:%' OR k LIKE 'ldr_door:%' OR k LIKE 'ldr_err:%' OR k='st_tokens_meta' OR k IN ('laundry_last','cron_last')"; q "SELECT datetime(ts,'unixepoch','+9 hours') kst, data FROM events WHERE ev='laundry' ORDER BY ts DESC LIMIT 5"
+          echo "== 세탁 알림 상태"; q "SELECT k, v FROM kv WHERE k LIKE 'ldr:%' OR k LIKE 'ldr_door:%' OR k LIKE 'ldr_err:%' OR k LIKE 'ldr_caps:%' OR k='st_tokens_meta' OR k IN ('laundry_last','cron_last')"; q "SELECT datetime(ts,'unixepoch','+9 hours') kst, data FROM events WHERE ev='laundry' ORDER BY ts DESC LIMIT 5"
           echo "== ESP ST 호출 기록"; q "SELECT datetime(ts,'unixepoch','+9 hours') kst, data FROM events WHERE ev='stcalls' OR data LIKE '%calls%' ORDER BY ts DESC LIMIT 5"

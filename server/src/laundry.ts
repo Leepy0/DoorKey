@@ -83,6 +83,14 @@ async function tick(env: Env): Promise<void> {
         // 진단: 이 기기가 문 상태를 주는지 (door가 들어간 항목 기록)
         const doorAttrs: string[] = [];
         for (const [cap, attrs] of Object.entries<any>(main)) for (const [a, v] of Object.entries<any>(attrs ?? {})) if (/door|lock|wrinkle|jobstate|machinestate|remotecontrol/i.test(cap + a)) doorAttrs.push(`${cap}.${a}=${JSON.stringify(v?.value)?.slice(0, 200)}`);
+        // 진단: 전체 항목 (하루 1번)
+        const capKey = `ldr_caps:${d.name}`;
+        const prev = JSON.parse((await kvGet(env.DB, capKey)) || "{}");
+        if (!prev.ts || t - prev.ts > 86400) {
+          const all: string[] = [];
+          for (const [cap, attrs] of Object.entries<any>(main)) for (const [a, v] of Object.entries<any>(attrs ?? {})) if (!/^supported|^available/i.test(a)) all.push(`${cap}.${a}=${JSON.stringify(v?.value)?.slice(0, 40)}`);
+          await kvPut(env.DB, capKey, JSON.stringify({ ts: t, all }), 3 * 86400);
+        }
         if (machine === "run" || st.phase !== "idle") await kvPut(env.DB, `ldr_door:${d.name}`, JSON.stringify({ ts: t, attrs: doorAttrs, caps: Object.keys(main).length }), 7 * 86400);
         // 건조기 구김 방지: 설정(dryerWrinklePrevent on/off)과 동작 상태(operatingState, 평소 ready)
         const wp = main["custom.dryerWrinklePrevent"];
