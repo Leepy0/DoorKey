@@ -96,7 +96,20 @@ static bool verifySig(const String& msg, const String& sigB64) {
 // ---------------------------------------------------------------- HTTP
 
 // 무결성은 서명·해시로 확인하므로 TLS 인증서 검증은 생략
+static int httpGetOnce(const char* url, String& out, int maxLen);
+
+// 연결 실패(음수)면 메모리 부족일 수 있으니 SmartThings 연결을 닫고 한 번 더 (알림·기록 업로드와 같은 방식)
 static int httpGet(const char* url, String& out, int maxLen) {
+  int code = httpGetOnce(url, out, maxLen);
+  if (code < 0 && code != -101 && Net::releaseTls()) {
+    Log::printf("업데이트 확인 연결 실패 (HTTP %d) — SmartThings 연결을 닫고 다시 시도", code);
+    out = "";
+    code = httpGetOnce(url, out, maxLen);
+  }
+  return code;
+}
+
+static int httpGetOnce(const char* url, String& out, int maxLen) {
   NetworkClientSecure c;
   c.setInsecure();
   c.setHandshakeTimeout(10);  // 기본 120초
