@@ -149,9 +149,9 @@ export async function buildStDevices(env: Env): Promise<string> {
 }
 
 // 기기 목록은 1시간 캐시 (호출 아끼기)
-type Dev = { id: string; name: string; room: string; caps: string[] };
+export type Dev = { id: string; name: string; room: string; caps: string[] };
 let roomError = "";
-async function deviceList(env: Env, fresh = false): Promise<{ items?: Dev[]; err?: string }> {
+export async function deviceList(env: Env, fresh = false): Promise<{ items?: Dev[]; err?: string }> {
   const c = fresh ? null : await kvGet(env.DB, "st_devices3");
   if (c) {
     const j = JSON.parse(c);
@@ -182,7 +182,7 @@ async function deviceList(env: Env, fresh = false): Promise<{ items?: Dev[]; err
 const SKIP_CAP = /^(healthCheck|refresh|execute|ocf|samsungce\.(softwareUpdate|driverVersion|deviceIdentification)|custom\.disabledCapabilities|custom\.disabledComponents)$/;
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
 
-function fmtKst(iso: string): string {
+export function fmtKst(iso: string): string {
   const t = Date.parse(iso);
   if (isNaN(t)) return iso;
   const d = new Date(t + 9 * 3600e3);

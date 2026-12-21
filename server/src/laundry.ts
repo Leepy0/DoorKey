@@ -1,0 +1,134 @@
+// 세탁기·건조기·에어드레서 완료 알림 (1분 cron이 부르고, 기기마다 다음 조회 시각을 지켜 ST 호출을 아낀다)
+//   대기 중 10분마다, 도는 중 3분마다(완료 예정 시각을 알면 그때 맞춰) 조회
+//   끝나면 바로 알림(소리) → 꺼내지 않으면 15분 뒤, 그다음 30분마다 다시 알림(최대 4번)
+//   23~07시는 다시 알림 보류, 12시간 지나면 포기. '꺼냈어요' 버튼·문 열림·다시 시작하면 멈춤
+import { type Env, kstHour, now } from "./env";
+import { addEvent, kvGet, kvPut } from "./store";
+import { broadcast } from "./telegram";
+import { deviceList, fmtKst, stGet } from "./st";
+
+const IDLE_POLL = 600;
+const RUN_POLL = 180;
+const FIRST_REMIND = 15 * 60;
+const REMIND_EVERY = 30 * 60;
+const MAX_REMIND = 4;
+const GIVE_UP = 12 * 3600;
+
+type St = {
+  phase: "idle" | "run" | "done";
+  next: number; // 다음 조회 시각
+  doneAt?: number;
+  reminded?: number; // 보낸 다시 알림 수
+  remindAt?: number; // 다음 다시 알림 시각
+  job?: string;
+};
+
+const KIND_CAPS = ["washerOperatingState", "dryerOperatingState"];
+
+export async function laundryTick(env: Env): Promise<void> {
+  const l = await deviceList(env);
+  if (!l.items) return;
+  const devs = l.items.filter((d) => d.caps.some((c) => KIND_CAPS.includes(c)));
+  const t = now();
+  for (const d of devs) {
+    const key = `ldr:${d.id}`;
+    const st: St = JSON.parse((await kvGet(env.DB, key)) || '{"phase":"idle","next":0}');
+    let changed = false;
+
+    // 다시 알림 (조회 없이 시각만 보고)
+    if (st.phase === "done" && st.remindAt && t >= st.remindAt) {
+      if (t - (st.doneAt ?? t) > GIVE_UP || (st.reminded ?? 0) >= MAX_REMIND) {
+        st.phase = "idle";
+        st.remindAt = undefined;
+        await addEvent(env.DB, "laundry", { name: d.name, ev: "give_up" });
+      } else if (quietHour()) {
+        st.remindAt = nextMorning(t);
+      } else {
+        st.reminded = (st.reminded ?? 0) + 1;
+        const mins = Math.round((t - (st.doneAt ?? t)) / 60);
+        await broadcast(env, `🧺 ${d.name} 끝난 지 ${mins}분 됐어요. 아직 안 꺼냈나요? (${st.reminded}/${MAX_REMIND})`, outButton(d.id));
+        st.remindAt = t + REMIND_EVERY;
+      }
+      changed = true;
+    }
+
+    if (t >= st.next) {
+      const r = await stGet(env, `/v1/devices/${d.id}/status`);
+      if (!r.ok) {
+        st.next = t + IDLE_POLL;
+      } else {
+        const main = r.json?.components?.main ?? {};
+        const op = main.dryerOperatingState ?? main.washerOperatingState ?? {};
+        const machine = op.machineState?.value;
+        const job = (op.dryerJobState ?? op.washerJobState)?.value;
+        const comp = Date.parse(op.completionTime?.value ?? "");
+        const doorOpen = findDoorOpen(main);
+        if (machine === "run" || machine === "pause") {
+          if (st.phase === "done") await addEvent(env.DB, "laundry", { name: d.name, ev: "restart" });
+          if (st.phase !== "run") await addEvent(env.DB, "laundry", { name: d.name, ev: "start", job });
+          st.phase = "run";
+          st.job = job;
+          st.remindAt = undefined;
+          // 완료 예정 1분 뒤에 맞추되 3~15분 사이
+          const target = !isNaN(comp) ? Math.floor(comp / 1000) + 60 - t : RUN_POLL;
+          st.next = t + Math.min(Math.max(target, RUN_POLL), 900);
+        } else {
+          if (st.phase === "run") {
+            // 끝남
+            st.phase = "done";
+            st.doneAt = t;
+            st.reminded = 0;
+            st.remindAt = t + FIRST_REMIND;
+            await addEvent(env.DB, "laundry", { name: d.name, ev: "done", job: st.job });
+            await broadcast(env, `🧺 ${d.name} 끝났어요 (${fmtKst(new Date(t * 1000).toISOString()).replace(" KST", "")})`, outButton(d.id));
+          } else if (st.phase === "done" && doorOpen) {
+            st.phase = "idle";
+            st.remindAt = undefined;
+            await addEvent(env.DB, "laundry", { name: d.name, ev: "door_open" });
+          }
+          st.next = t + (st.phase === "done" ? RUN_POLL * 2 : IDLE_POLL);
+        }
+      }
+      changed = true;
+    }
+    if (changed) await kvPut(env.DB, key, JSON.stringify(st), 7 * 86400);
+  }
+}
+
+// '꺼냈어요' 버튼
+export async function laundryOut(env: Env, id: string): Promise<boolean> {
+  const key = `ldr:${id}`;
+  const raw = await kvGet(env.DB, key);
+  if (!raw) return false;
+  const st: St = JSON.parse(raw);
+  if (st.phase !== "done") return false;
+  st.phase = "idle";
+  st.remindAt = undefined;
+  await kvPut(env.DB, key, JSON.stringify(st), 7 * 86400);
+  await addEvent(env.DB, "laundry", { id, ev: "out_button" });
+  return true;
+}
+
+const outButton = (id: string) => [[{ text: "꺼냈어요", callback_data: `ld ${id}` }]];
+
+// 기기가 문 상태를 주면 사용 (모델마다 이름이 다름: doorState, door 등)
+function findDoorOpen(main: any): boolean {
+  for (const [cap, attrs] of Object.entries<any>(main)) {
+    for (const [attr, v] of Object.entries<any>(attrs ?? {})) {
+      if (/door/i.test(cap + attr) && String(v?.value).toLowerCase() === "open") return true;
+    }
+  }
+  return false;
+}
+
+const quietHour = () => {
+  const h = kstHour(now());
+  return h >= 23 || h < 7;
+};
+function nextMorning(t: number): number {
+  const k = new Date((t + 9 * 3600) * 1000);
+  k.setUTCHours(7, 0, 0, 0);
+  let m = Math.floor(k.getTime() / 1000) - 9 * 3600;
+  if (m <= t) m += 86400;
+  return m;
+}

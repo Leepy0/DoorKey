@@ -6,6 +6,7 @@ import { addEvent, kvGet, kvPut, kvTake } from "./store";
 import { buildEspStatus, buildReport, buildStatus } from "./report";
 import { askClaude, caps, dailyCost, monthlyCost } from "./claude";
 import { buildStDevices, describe, stRun, type StJob } from "./st";
+import { laundryOut } from "./laundry";
 
 const HELP = [
   "DoorKey 집사 봇",
@@ -155,7 +156,11 @@ async function onCallback(env: Env, q: any): Promise<void> {
   let answer = "";
   let note = "";
 
-  if (kind === "lb" && a && b) {
+  if (kind === "ld" && a) {
+    const ok = await laundryOut(env, a);
+    answer = ok ? "알겠어요, 다시 알리지 않을게요" : "이미 처리됨";
+    note = ok ? `→ 꺼냄 (${who(q.from)})` : "";
+  } else if (kind === "lb" && a && b) {
     // 귀가 평가 → ESP 명령 토픽에 'label <ep> <kind>' (ESP가 귀가 기록에 남김)
     // 여러 명이 받은 알림이면 먼저 누른 사람 것만 (나머지 사람 버튼은 지운다)
     const others = await kvTake(env.DB, `lbmsg:${a}`);

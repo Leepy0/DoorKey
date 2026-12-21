@@ -16,6 +16,7 @@ import { handleStCallback, handleStLogin } from "./st";
 import { buildReport } from "./report";
 import { broadcast } from "./telegram";
 import { cleanup } from "./store";
+import { laundryTick } from "./laundry";
 
 export default {
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -43,6 +44,11 @@ export default {
   },
 
   async scheduled(ev: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    if (ev.cron === "* * * * *") {
+      // 세탁 알림: SmartThings 로그인돼 있을 때만 (기기마다 다음 조회 시각이 돼야 실제로 조회)
+      if (env.ST_CLIENT_ID) ctx.waitUntil(laundryTick(env).catch((e) => console.log(`세탁 확인 오류: ${e}`)));
+      return;
+    }
     if (ev.cron === "0 0 * * MON") {
       ctx.waitUntil(
         (async () => {

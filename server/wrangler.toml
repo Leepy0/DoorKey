@@ -15,7 +15,8 @@ migrations_dir = "migrations"
 
 [triggers]
 # 월요일 00:00 UTC = 월요일 09:00 KST 주간 리포트
-crons = ["0 0 * * MON"]
+# 매분: 세탁기·건조기 완료 알림 (실제 SmartThings 조회는 대기 10분·동작 3분 간격)
+crons = ["0 0 * * MON", "* * * * *"]
 
 # 비밀값 (Cloudflare 대시보드 › Workers › doorkey-bot › Settings › Variables and Secrets 에서 넣음, 레포에 두지 않음)
 #   TG_TOKEN       텔레그램 봇 토큰 (BotFather)

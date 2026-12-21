@@ -1,6 +1,7 @@
 // 로컬 테스트용 가짜 텔레그램·ntfy·Apps Script (node test/mock.mjs)
 import http from "node:http";
 const sizes = {};
+let washer = "stop";
 const log = [];
 http.createServer((req, res) => {
   let b = [];
@@ -19,9 +20,14 @@ http.createServer((req, res) => {
     }
     if (u.pathname === "/v1/devices") {
       const mk = (id, label, caps, roomId = "r1") => ({ deviceId: id, label, locationId: "L1", roomId, components: [{ id: "main", capabilities: caps.map((c) => ({ id: c })) }] });
-      res.end(JSON.stringify({ items: [mk("d1", "복도등", ["switch"]), mk("d2", "도어락 스위치", ["switch"]), mk("d3", "로윤 히터", ["switch", "powerMeter"]), mk("d4", "커튼", ["windowShade"]), mk("d5", "커튼", ["windowShade"], "r2"), mk("d6", "거실 에어컨", ["switch", "airConditionerMode", "thermostatCoolingSetpoint"])] })); return;
+      res.end(JSON.stringify({ items: [mk("d1", "복도등", ["switch"]), mk("d2", "도어락 스위치", ["switch"]), mk("d3", "로윤 히터", ["switch", "powerMeter"]), mk("d4", "커튼", ["windowShade"]), mk("d5", "커튼", ["windowShade"], "r2"), mk("d6", "거실 에어컨", ["switch", "airConditionerMode", "thermostatCoolingSetpoint"]), mk("w1", "세탁기", ["switch", "washerOperatingState"], "r2")] })); return;
     }
     if (u.pathname === "/v1/locations/L1/rooms") { res.end(JSON.stringify({ items: [{ roomId: "r1", name: "거실" }, { roomId: "r2", name: "안방" }] })); return; }
+    if (u.pathname === "/setw") { washer = u.searchParams.get("m"); res.end("ok"); return; }
+    if (u.pathname === "/v1/devices/w1/status") {
+      const st = washer === "open" ? "stop" : washer;
+      res.end(JSON.stringify({ components: { main: { washerOperatingState: { machineState: { value: st }, washerJobState: { value: st === "run" ? "wash" : "none" }, completionTime: { value: new Date(Date.now() + 3600e3).toISOString() } }, ...(washer === "open" ? { "samsungce.doorState": { doorState: { value: "open" } } } : {}) } } })); return;
+    }
     if (u.pathname.startsWith("/v1/devices/")) { res.end("{}"); return; }
     if (u.pathname === "/v1/messages") {
       // 가짜 Claude: 도구 결과가 없으면 질문에 따라 도구를 부르고, 있으면 그 결과로 답한다
