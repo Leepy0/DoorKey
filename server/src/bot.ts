@@ -54,13 +54,15 @@ function allowed(env: Env, chatId: unknown): boolean {
 
 async function onMessage(env: Env, m: any): Promise<void> {
   const chatId = m.chat?.id;
-  const t = String(m.text).trim();
+  // 단톡방에서는 '@봇이름 …'으로 부르거나 봇 메시지에 답장하면 받는다 (개인정보 보호 모드 그대로). 멘션은 떼고 처리
+  const t = String(m.text).replace(/(^|\s)@\w+bot\b/gi, " ").trim();
+  if (!t) return;
   const [cmd0, ...args] = t.split(/\s+/);
   const cmd = cmd0.replace(/@\w+$/, "").toLowerCase();
 
   if (!allowed(env, chatId)) {
     // 가족을 추가할 때 그 사람 chat id를 알 수 있게 /whoami만 답한다 (자기 id만 알려 줌, 다른 정보 없음)
-    if (cmd === "/whoami") await reply(env, chatId, `chat id: ${chatId}\n허용하려면 Cloudflare 비밀값 TG_CHAT_ID에 쉼표로 추가하세요.`);
+    if (cmd === "/whoami") await reply(env, chatId, `chat id: ${chatId}${m.chat?.type !== "private" ? " (단톡방)" : ""}\n허용하려면 Cloudflare 비밀값 TG_CHAT_ID에 쉼표로 추가하세요.`);
     return;
   }
 
