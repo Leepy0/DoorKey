@@ -76,6 +76,10 @@ async function tick(env: Env): Promise<void> {
         const job = (op.dryerJobState ?? op.washerJobState)?.value;
         const comp = Date.parse(op.completionTime?.value ?? "");
         const doorOpen = findDoorOpen(main);
+        // 진단: 이 기기가 문 상태를 주는지 (door가 들어간 항목 기록)
+        const doorAttrs: string[] = [];
+        for (const [cap, attrs] of Object.entries<any>(main)) for (const [a, v] of Object.entries<any>(attrs ?? {})) if (/door|lock/i.test(cap + a)) doorAttrs.push(`${cap}.${a}=${v?.value}`);
+        await kvPut(env.DB, `ldr_door:${d.name}`, JSON.stringify({ ts: t, attrs: doorAttrs, caps: Object.keys(main).length }), 7 * 86400);
         if (machine === "run" || machine === "pause") {
           if (st.phase === "done") await addEvent(env.DB, "laundry", { name: d.name, ev: "restart" });
           if (st.phase !== "run") await addEvent(env.DB, "laundry", { name: d.name, ev: "start", job });
