@@ -32,6 +32,8 @@ http.createServer((req, res) => {
       const mk = (content, stop) => JSON.stringify({ id: "msg_1", type: "message", role: "assistant", model: j.model, content, stop_reason: stop, usage });
       if (Array.isArray(last.content) && last.content[0]?.type === "tool_result") { res.end(mk([{ type: "text", text: "도구 결과: " + String(last.content[0].content).slice(0, 80) }], "end_turn")); return; }
       const q = String(last.content).replace(/^\[[^\]]*\]\n/, "");
+      const bm = q.match(/^BULK (\S+) (\S+) (.+)$/);
+      if (bm) { res.end(mk([{ type: "tool_use", id: "tu_1", name: "smartthings_command", input: { names: bm[3].split(","), capability: bm[1], command: bm[2] } }], "tool_use")); return; }
       const cm = q.match(/^CMD (\S+) (\S+) (\S+) ?(.*)$/);
       if (cm) { res.end(mk([{ type: "tool_use", id: "tu_1", name: "smartthings_command", input: { name: cm[1].replace(/_/g, " "), capability: cm[2], command: cm[3], arguments: cm[4] ? [isNaN(+cm[4]) ? cm[4] : +cm[4]] : [] } }], "tool_use")); return; }
       const tool = q.includes("재부팅") ? ["request_esp_admin", { action: "reboot" }] : q.includes("누가") ? ["home_status", {}] : null;

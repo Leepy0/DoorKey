@@ -3,7 +3,7 @@
 // 위험한 ESP 명령(update/reboot)은 Claude가 직접 실행하지 못하고 확인 버튼만 띄운다.
 import Anthropic from "@anthropic-ai/sdk";
 import { type Env, kst, now } from "./env";
-import { kvGet, kvPut } from "./store";
+import { addEvent, kvGet, kvPut } from "./store";
 import { buildEspStatus, buildReport, buildStatus } from "./report";
 import { publishCmd, lastCmdError } from "./ntfy";
 import { buildStAutomations, buildStDeviceStatus, buildStDevices, describe, stPrepare, stRun, type StJob } from "./st";
@@ -12,7 +12,7 @@ const MODEL = "claude-haiku-5-5";
 // Haiku 5.5 단가 (USD / 100만 토큰)
 const PRICE_IN = 0.1;
 const PRICE_OUT = 0.5;
-const MAX_STEPS = 6; // 도구 왕복 최대 횟수
+const MAX_STEPS = 8; // 도구 왕복 최대 횟수
 const HISTORY_TURNS = 6; // 기억할 대화 (질문+답 쌍)
 const HISTORY_TTL = 3600; // 1시간 지나면 대화 맥락 잊음
 const DEFAULT_DAILY_USD = 5; // KST 자정 기준
@@ -23,7 +23,8 @@ const SYSTEM = `너는 한 가정의 텔레그램 집사 봇 "DoorKey"다. 가�
 - 문 열기·잠금 해제는 할 수 없다. 요청받으면 봇으로는 안 되고 SmartThings 앱을 쓰라고 안내한다.
 - 사실은 도구 결과로만 답한다. 모르면 모른다고 한다. 추측으로 시각·횟수를 만들지 않는다.
 - ESP 펌웨어 설치(update)와 재부팅(reboot)은 request_esp_admin 도구로 확인 버튼만 띄운다. 실행은 사람이 버튼을 눌러야 된다.
-- 답은 짧게, 존댓말, 개조식이 어울리면 개조식. 마크다운 표·굵게 쓰지 않는다 (텔레그램 일반 글).
+- 답은 결론만 1~2줄, 존댓말. 목록·설명·되묻는 말은 꼭 필요할 때만. 마크다운 표·굵게 쓰지 않는다 (텔레그램 일반 글).
+- 예: "거실 메인등 껐어요." / "조명 10개 모두 껐어요 (보조등 1개 실패)."
 - 가전 상태 질문은 smartthings_device_status로 확인한다 (이름을 모르면 smartthings_devices 먼저). 가전 제어는 smartthings_command로 한다. 사용자가 분명히 시킨 것만 실행하고, 애매하면 되묻는다.
 - 기기 상태에 [요약]이 있으면 그것을 따른다. [원자료]의 남은 시간·완료 시각을 [요약]과 다르게 해석하지 않는다.
 - 이전 답 끝의 [실행 기록]은 시스템이 남긴 실제 실행 내역이다. 거기 있는 명령은 이미 실행됐으니 "안 보냈다"고 하지 말고 다시 보내지도 않는다. 기록에 없는 명령을 보냈다고 말하지 않는다.
@@ -77,12 +78,13 @@ const TOOLS: Anthropic.Tool[] = [
     input_schema: {
       type: "object",
       properties: {
-        name: { type: "string", description: "기기 이름 (같은 이름이 여럿이면 '이름#번호')" },
+        name: { type: "string", description: "기기 이름 (같은 이름이 여럿이면 '방 이름+기기 이름' 또는 '이름#번호')" },
+        names: { type: "array", items: { type: "string" }, description: "여러 기기에 같은 명령을 한 번에 보낼 때 (예: 조명 전부 끄기). name 대신 사용" },
         capability: { type: "string" },
         command: { type: "string" },
         arguments: { type: "array", items: { type: ["string", "number"] } },
       },
-      required: ["name", "capability", "command"],
+      required: ["capability", "command"],
       additionalProperties: false,
     },
   },
@@ -154,7 +156,7 @@ export async function askClaude(env: Env, ctx: Ctx, question: string): Promise<s
     for (let step = 0; step < MAX_STEPS; step++) {
       const res = await client.messages.create({
         model: MODEL,
-        max_tokens: 1024,
+        max_tokens: 4096,
         system: SYSTEM,
         tools: TOOLS,
         output_config: { effort: "low" },
@@ -240,13 +242,25 @@ async function runTool(env: Env, ctx: Ctx, name: string, input: Record<string, u
     case "smartthings_device_status":
       return buildStDeviceStatus(env, String(input.name ?? "").slice(0, 60));
     case "smartthings_command": {
-      const p = await stPrepare(env, String(input.name ?? "").slice(0, 60), String(input.capability ?? ""), String(input.command ?? ""), (input.arguments as any[]) ?? []);
-      if (p.kind === "err") return p.msg;
-      if (p.kind === "confirm") {
-        await ctx.askStConfirm(p.job);
-        return `${p.job.name} ${describe(p.job)}: 안전 확인 버튼을 띄웠음 (60초 안에 눌러야 실행). 아직 실행 안 됨.`;
-      }
-      return stRun(env, p.job);
+      const names = (Array.isArray(input.names) ? input.names : [input.name]).map((n) => String(n ?? "").slice(0, 60)).filter(Boolean).slice(0, 20);
+      if (!names.length) return "name 또는 names 필요";
+      // 차례로 (첫 기기에서 목록을 캐시해 ST 호출을 아낌)
+      const outs: string[] = [];
+      for (const n of names)
+        outs.push(
+          await (async () => {
+          const p = await stPrepare(env, n, String(input.capability ?? ""), String(input.command ?? ""), (input.arguments as any[]) ?? []);
+          if (p.kind === "err") return p.msg;
+          if (p.kind === "confirm") {
+            await ctx.askStConfirm(p.job);
+            return `${p.job.name} ${describe(p.job)}: 안전 확인 버튼을 띄웠음 (60초 안에 눌러야 실행). 아직 실행 안 됨.`;
+          }
+          const r = await stRun(env, p.job);
+          await addEvent(env.DB, "st_cmd", { name: p.job.name, cmd: p.job.cmd, args: p.job.args, ok: !r.includes("실패"), via: "claude" });
+          return r;
+          })(),
+        );
+      return outs.join("\n");
     }
     case "request_esp_admin": {
       const a = String(input.action);
