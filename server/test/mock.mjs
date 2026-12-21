@@ -25,8 +25,8 @@ http.createServer((req, res) => {
     if (u.pathname === "/v1/locations/L1/rooms") { res.end(JSON.stringify({ items: [{ roomId: "r1", name: "거실" }, { roomId: "r2", name: "안방" }] })); return; }
     if (u.pathname === "/setw") { washer = u.searchParams.get("m"); res.end("ok"); return; }
     if (u.pathname === "/v1/devices/w1/status") {
-      const st = washer === "open" ? "stop" : washer;
-      res.end(JSON.stringify({ components: { main: { washerOperatingState: { machineState: { value: st }, washerJobState: { value: st === "run" ? "wash" : "none" }, completionTime: { value: new Date(Date.now() + 3600e3).toISOString() } }, ...(washer === "open" ? { "samsungce.doorState": { doorState: { value: "open" } } } : {}) } } })); return;
+      const st = washer === "open" ? "stop" : washer === "wrinkle" ? "run" : washer;
+      res.end(JSON.stringify({ components: { main: { washerOperatingState: { machineState: { value: st }, washerJobState: { value: washer === "wrinkle" ? "wrinklePrevent" : st === "run" ? "wash" : "none" }, completionTime: { value: new Date(Date.now() + 3600e3).toISOString() } }, ...(washer === "open" ? { "samsungce.doorState": { doorState: { value: "open" } } } : {}) } } })); return;
     }
     if (u.pathname.startsWith("/v1/devices/")) { res.end("{}"); return; }
     if (u.pathname === "/v1/messages") {

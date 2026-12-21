@@ -13,6 +13,8 @@ const FIRST_REMIND = 15 * 60;
 const REMIND_EVERY = 30 * 60;
 const MAX_REMIND = 4;
 const GIVE_UP = 12 * 3600;
+// 구김 방지는 보통 2~3시간. 이보다 일찍 멈추면 문을 연 것으로 봄 (조회 간격 여유 10분)
+const WRINKLE_MAX = 110 * 60;
 
 type St = {
   phase: "idle" | "run" | "done";
@@ -21,6 +23,7 @@ type St = {
   reminded?: number; // 보낸 다시 알림 수
   remindAt?: number; // 다음 다시 알림 시각
   job?: string;
+  wrinkle?: boolean; // 완료 뒤 구김 방지 동작을 봤음
 };
 
 const KIND_CAPS = ["washerOperatingState", "dryerOperatingState"];
@@ -78,9 +81,15 @@ async function tick(env: Env): Promise<void> {
         const doorOpen = findDoorOpen(main);
         // 진단: 이 기기가 문 상태를 주는지 (door가 들어간 항목 기록)
         const doorAttrs: string[] = [];
-        for (const [cap, attrs] of Object.entries<any>(main)) for (const [a, v] of Object.entries<any>(attrs ?? {})) if (/door|lock/i.test(cap + a)) doorAttrs.push(`${cap}.${a}=${v?.value}`);
+        for (const [cap, attrs] of Object.entries<any>(main)) for (const [a, v] of Object.entries<any>(attrs ?? {})) if (/door|lock|wrinkle|jobstate|machinestate|remotecontrol/i.test(cap + a)) doorAttrs.push(`${cap}.${a}=${JSON.stringify(v?.value)?.slice(0, 200)}`);
         await kvPut(env.DB, `ldr_door:${d.name}`, JSON.stringify({ ts: t, attrs: doorAttrs, caps: Object.keys(main).length }), 7 * 86400);
-        if (machine === "run" || machine === "pause") {
+        const wrinkle = /wrinkle|anticrease/i.test(String(job));
+        if ((machine === "run" || machine === "pause") && wrinkle) {
+          // 건조는 끝났고 구김 방지(약 2~3시간 간헐 회전) 중: 문을 열면 멈춤
+          if (st.phase === "run") await notifyDone(env, d, st, t, "구김 방지 중");
+          if (st.phase === "done") st.wrinkle = true;
+          st.next = t + RUN_POLL;
+        } else if (machine === "run" || machine === "pause") {
           if (st.phase === "done") await addEvent(env.DB, "laundry", { name: d.name, ev: "restart" });
           if (st.phase !== "run") await addEvent(env.DB, "laundry", { name: d.name, ev: "start", job });
           st.phase = "run";
@@ -91,13 +100,13 @@ async function tick(env: Env): Promise<void> {
           st.next = t + Math.min(Math.max(target, RUN_POLL), 900);
         } else {
           if (st.phase === "run") {
-            // 끝남
-            st.phase = "done";
-            st.doneAt = t;
-            st.reminded = 0;
-            st.remindAt = t + FIRST_REMIND;
-            await addEvent(env.DB, "laundry", { name: d.name, ev: "done", job: st.job });
-            await broadcast(env, `🧺 ${d.name} 끝났어요 (${fmtKst(new Date(t * 1000).toISOString()).replace(" KST", "")})`, outButton(d.id));
+            await notifyDone(env, d, st, t, "");
+          } else if (st.phase === "done" && st.wrinkle && t - (st.doneAt ?? t) < WRINKLE_MAX) {
+            // 구김 방지가 시간 전에 멈춤 = 문을 열었음
+            st.phase = "idle";
+            st.remindAt = undefined;
+            st.wrinkle = false;
+            await addEvent(env.DB, "laundry", { name: d.name, ev: "wrinkle_stop", after: Math.round((t - (st.doneAt ?? t)) / 60) });
           } else if (st.phase === "done" && doorOpen) {
             st.phase = "idle";
             st.remindAt = undefined;
@@ -110,6 +119,16 @@ async function tick(env: Env): Promise<void> {
     }
     if (changed) await kvPut(env.DB, key, JSON.stringify(st), 7 * 86400);
   }
+}
+
+async function notifyDone(env: Env, d: { id: string; name: string }, st: St, t: number, note: string): Promise<void> {
+  st.phase = "done";
+  st.doneAt = t;
+  st.reminded = 0;
+  st.wrinkle = false;
+  st.remindAt = t + FIRST_REMIND;
+  await addEvent(env.DB, "laundry", { name: d.name, ev: "done", job: st.job, note });
+  await broadcast(env, `🧺 ${d.name} 끝났어요 (${fmtKst(new Date(t * 1000).toISOString()).replace(" KST", "")}${note ? ", " + note : ""})`, outButton(d.id));
 }
 
 // '꺼냈어요' 버튼
