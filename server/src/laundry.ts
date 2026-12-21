@@ -24,6 +24,7 @@ type St = {
   remindAt?: number; // 다음 다시 알림 시각
   job?: string;
   wrinkle?: boolean; // 완료 뒤 구김 방지 동작을 봤음
+  sig?: string; // 진단용 마지막 상태
 };
 
 const KIND_CAPS = ["washerOperatingState", "dryerOperatingState"];
@@ -83,6 +84,14 @@ async function tick(env: Env): Promise<void> {
         // 진단: 이 기기가 문 상태를 주는지 (door가 들어간 항목 기록)
         const doorAttrs: string[] = [];
         for (const [cap, attrs] of Object.entries<any>(main)) for (const [a, v] of Object.entries<any>(attrs ?? {})) if (/door|lock|wrinkle|jobstate|machinestate|remotecontrol/i.test(cap + a)) doorAttrs.push(`${cap}.${a}=${JSON.stringify(v?.value)?.slice(0, 200)}`);
+        // 진단: 끝난 뒤 상태 변화 기록 (전원·작업 단계) → 꺼냄 판단 근거 찾기
+        if (st.phase !== "idle" || machine === "run") {
+          const sig = `${main.switch?.switch?.value}/${machine}/${job}/${main["samsungce.washerOperatingState"]?.operatingState?.value ?? main["custom.dryerWrinklePrevent"]?.operatingState?.value}`;
+          if (sig !== st.sig) {
+            st.sig = sig;
+            await addEvent(env.DB, "laundry_trace", { name: d.name, sig, phase: st.phase, min: st.doneAt ? Math.round((t - st.doneAt) / 60) : null });
+          }
+        }
         // 진단: 전체 항목 (하루 1번)
         const capKey = `ldr_caps:${d.name}`;
         const prev = JSON.parse((await kvGet(env.DB, capKey)) || "{}");
