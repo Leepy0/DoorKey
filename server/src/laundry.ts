@@ -72,6 +72,7 @@ async function tick(env: Env): Promise<void> {
       const r = await stGet(env, `/v1/devices/${d.id}/status`);
       if (!r.ok) {
         st.next = t + IDLE_POLL;
+        await kvPut(env.DB, `ldr_err:${d.name}`, JSON.stringify({ ts: t, status: r.status, err: String(r.err).slice(0, 200) }), 86400);
       } else {
         const main = r.json?.components?.main ?? {};
         const op = main.dryerOperatingState ?? main.washerOperatingState ?? {};
