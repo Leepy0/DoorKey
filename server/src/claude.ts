@@ -6,7 +6,7 @@ import { type Env, kst, now } from "./env";
 import { addEvent, kvGet, kvPut } from "./store";
 import { buildEspStatus, buildReport, buildStatus } from "./report";
 import { publishCmd, lastCmdError } from "./ntfy";
-import { buildBriefing } from "./briefing";
+import { buildBriefing, setHomeLocation } from "./briefing";
 import { buildStAutomations, buildStDeviceStatus, buildStDevices, describe, stPrepare, stRun, type StJob } from "./st";
 
 const MODEL = "claude-haiku-5-5";
@@ -98,6 +98,16 @@ const TOOLS: Anthropic.Tool[] = [
     name: "today_briefing",
     description: "오늘 날씨(기온·강수 확률·우산), 미세먼지, 세탁물·실내 공기 같은 집 상태를 본다.",
     input_schema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "set_home_location",
+    description: "사용자가 집 위치(동네 이름 또는 '위도,경도')를 알려 주면 브리핑 날씨 기준으로 저장한다. 예: '광주 서구 금호동'",
+    input_schema: {
+      type: "object",
+      properties: { place: { type: "string", description: "시·구·동 이름 또는 위도,경도" } },
+      required: ["place"],
+      additionalProperties: false,
+    },
   },
   {
     name: "request_esp_admin",
@@ -241,6 +251,8 @@ async function runTool(env: Env, ctx: Ctx, name: string, input: Record<string, u
       const ok = await publishCmd(env, "check");
       return ok ? "ESP에 업데이트 확인 보냄 (결과는 ESP가 텔레그램으로 알림)" : `전송 실패: ${lastCmdError}`;
     }
+    case "set_home_location":
+      return setHomeLocation(env, String(input.place ?? ""));
     case "today_briefing":
       return buildBriefing(env);
     case "smartthings_automations":

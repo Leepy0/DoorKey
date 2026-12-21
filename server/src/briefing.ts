@@ -41,7 +41,7 @@ export async function morningTick(env: Env): Promise<void> {
 export async function buildBriefing(env: Env): Promise<string> {
   const lines: string[] = [];
   const loc = await homeLocation(env);
-  if (!loc) lines.push("- 날씨: 집 위치를 못 읽음 (SmartThings 위치 좌표 없음)");
+  if (!loc) lines.push("- 날씨: 집 위치를 몰라요. `/home 동네 이름`으로 알려 주세요 (예: /home 서울 역삼동)");
   else {
     try {
       const w = await fetchJson(
@@ -90,7 +90,9 @@ export async function buildBriefing(env: Env): Promise<string> {
   return lines.join("\n");
 }
 
-async function homeLocation(env: Env): Promise<{ lat: number; lon: number } | null> {
+type Loc = { lat: number; lon: number; name?: string; src?: string };
+
+async function homeLocation(env: Env): Promise<Loc | null> {
   const c = await kvGet(env.DB, "home_loc");
   if (c) return JSON.parse(c);
   const ls = await stGet(env, "/v1/locations");
@@ -101,9 +103,56 @@ async function homeLocation(env: Env): Promise<{ lat: number; lon: number } | nu
   const lon = Number(r.json?.longitude);
   if (!r.ok || !isFinite(lat) || !isFinite(lon) || (lat === 0 && lon === 0)) return null;
   // 소수 2자리(약 1km)로만 보관·사용
-  const loc = { lat: Math.round(lat * 100) / 100, lon: Math.round(lon * 100) / 100 };
+  const loc = { lat: Math.round(lat * 100) / 100, lon: Math.round(lon * 100) / 100, src: "st" };
   await kvPut(env.DB, "home_loc", JSON.stringify(loc), 30 * 86400);
   return loc;
+}
+
+// 사용자가 알려 준 집 위치(동네 이름 또는 "위도,경도") → 좌표로 바꿔 D1에만 저장 (만료 없음, 코드·로그엔 안 남김)
+export async function setHomeLocation(env: Env, q: string): Promise<string> {
+  q = q.trim().slice(0, 80);
+  if (!q) {
+    const c = await kvGet(env.DB, "home_loc");
+    const l: Loc | null = c ? JSON.parse(c) : null;
+    return l ? `지금 집 위치: ${l.name ?? "SmartThings 위치"} (${l.lat}, ${l.lon})\n바꾸려면 /home 동네 이름` : "집 위치가 아직 없어요. /home 동네 이름 (예: /home 서울 역삼동)";
+  }
+  let loc: Loc | null = null;
+  const m = q.match(/^(-?\d{1,2}(?:\.\d+)?)\s*[, ]\s*(-?\d{1,3}(?:\.\d+)?)$/);
+  if (m) loc = { lat: Number(m[1]), lon: Number(m[2]), name: "좌표" };
+  else loc = (await geoNominatim(q)) ?? (await geoOpenMeteo(q));
+  if (!loc || !isFinite(loc.lat) || !isFinite(loc.lon)) return `"${q}" 위치를 못 찾았어요. 시·구·동을 같이 적어 보세요 (예: 광주 서구 금호동)`;
+  loc = { lat: Math.round(loc.lat * 100) / 100, lon: Math.round(loc.lon * 100) / 100, name: (loc.name || q).slice(0, 60), src: "user" };
+  await kvPut(env.DB, "home_loc", JSON.stringify(loc));
+  await addEvent(env.DB, "home_loc", { src: "user" });
+  return `집 위치 저장: ${loc.name} (${loc.lat}, ${loc.lon})\n앞으로 브리핑 날씨는 여기 기준이에요.`;
+}
+
+async function geoNominatim(q: string): Promise<Loc | null> {
+  try {
+    const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=kr&accept-language=ko&q=${encodeURIComponent(q)}`, {
+      headers: { Accept: "application/json", "User-Agent": "doorkey-bot/1.0" },
+    });
+    if (!r.ok) return null;
+    const j: any = await r.json();
+    const x = j?.[0];
+    if (!x) return null;
+    const name = String(x.display_name ?? q).split(",").map((s: string) => s.trim()).filter((s: string) => !/^\d|대한민국/.test(s)).slice(0, 3).reverse().join(" ");
+    return { lat: Number(x.lat), lon: Number(x.lon), name };
+  } catch {
+    return null;
+  }
+}
+
+async function geoOpenMeteo(q: string): Promise<Loc | null> {
+  try {
+    const last = q.split(/\s+/).pop()!;
+    const j = await fetchJson(`https://geocoding-api.open-meteo.com/v1/search?count=1&language=ko&countryCode=KR&name=${encodeURIComponent(last)}`);
+    const x = j?.results?.[0];
+    if (!x) return null;
+    return { lat: Number(x.latitude), lon: Number(x.longitude), name: [x.admin1, x.name].filter(Boolean).join(" ") };
+  } catch {
+    return null;
+  }
 }
 
 async function fetchJson(url: string): Promise<any> {
