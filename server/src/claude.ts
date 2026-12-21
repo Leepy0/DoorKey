@@ -6,6 +6,7 @@ import { type Env, kst, now } from "./env";
 import { addEvent, kvGet, kvPut } from "./store";
 import { buildEspStatus, buildReport, buildStatus } from "./report";
 import { publishCmd, lastCmdError } from "./ntfy";
+import { buildBriefing } from "./briefing";
 import { buildStAutomations, buildStDeviceStatus, buildStDevices, describe, stPrepare, stRun, type StJob } from "./st";
 
 const MODEL = "claude-haiku-5-5";
@@ -91,6 +92,11 @@ const TOOLS: Anthropic.Tool[] = [
   {
     name: "smartthings_automations",
     description: "SmartThings 수동 루틴(장면) 목록과 봇이 API로 만든 자동화 목록을 본다. SmartThings 앱에서 만든 자동 루틴은 API로 볼 수 없다(SmartThings 제한).",
+    input_schema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "today_briefing",
+    description: "오늘 날씨(기온·강수 확률·우산), 미세먼지, 세탁물·실내 공기 같은 집 상태를 본다.",
     input_schema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
@@ -235,6 +241,8 @@ async function runTool(env: Env, ctx: Ctx, name: string, input: Record<string, u
       const ok = await publishCmd(env, "check");
       return ok ? "ESP에 업데이트 확인 보냄 (결과는 ESP가 텔레그램으로 알림)" : `전송 실패: ${lastCmdError}`;
     }
+    case "today_briefing":
+      return buildBriefing(env);
     case "smartthings_automations":
       return buildStAutomations(env);
     case "smartthings_devices":

@@ -7,6 +7,7 @@ import { buildEspStatus, buildReport, buildStatus } from "./report";
 import { askClaude, caps, dailyCost, monthlyCost } from "./claude";
 import { buildStDevices, describe, stRun, type StJob } from "./st";
 import { laundryOut } from "./laundry";
+import { buildBriefing } from "./briefing";
 
 const HELP = [
   "DoorKey 집사 봇",
@@ -16,6 +17,7 @@ const HELP = [
   "/esp check 새 펌웨어 확인",
   "/esp update|reboot 확인 버튼을 누르면 실행",
   "/st SmartThings 기기 목록",
+  "/brief 오늘 날씨·미세먼지·집 상태 (05~09시 드레스룸 조명이 처음 켜지면 자동)",
   "/usage 오늘·이번 달 자연어(Claude) 사용 금액",
   "명령 말고 그냥 말로 물어봐도 돼요 (예: 오늘 누가 들어왔어?, ESP 재부팅해 줘)",
   "매주 월요일 09:00에 지난주 귀가 리포트를 보냅니다.",
@@ -104,6 +106,9 @@ async function onMessage(env: Env, m: any): Promise<void> {
       await reply(env, chatId, "모르는 ESP 명령. /esp status|check|update|reboot");
       return;
     }
+    case "/brief":
+      await reply(env, chatId, `오늘 브리핑\n${await buildBriefing(env)}`);
+      return;
     case "/st":
       await reply(env, chatId, await buildStDevices(env));
       return;
@@ -242,6 +247,7 @@ export async function handleSetup(env: Env, url: URL): Promise<Response> {
       { command: "report", description: "귀가 기록 요약" },
       { command: "esp", description: "ESP 명령 (status/check/update/reboot)" },
       { command: "st", description: "SmartThings 기기 목록" },
+      { command: "brief", description: "오늘 브리핑" },
       { command: "usage", description: "이번 달 자연어 사용 금액" },
       { command: "help", description: "도움말" },
     ],
