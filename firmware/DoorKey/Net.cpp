@@ -975,6 +975,12 @@ static void runCmd(const String& msg) {
     } else if (i.st == Ota::St::Latest) {
       sendNotify("DoorKey " FW_VERSION " — 이미 최신 버전");
       setCmdLast("update → 최신");
+    } else if (i.latest[0] && strcmp(i.latest, FW_VERSION) == 0) {
+      // 방금 확인은 실패했지만 앞서 확인한 최신 버전이 지금 버전과 같다
+      char m[160];
+      snprintf(m, sizeof(m), "DoorKey " FW_VERSION " — 이미 최신 버전 (방금 확인은 실패: %s)", i.err);
+      sendNotify(m);
+      setCmdLast("update → 최신 (확인 실패)");
     } else {
       char m[140];
       snprintf(m, sizeof(m), "DoorKey 업데이트 확인 실패: %s", i.err);
@@ -984,9 +990,11 @@ static void runCmd(const String& msg) {
   } else if (c == "check") {
     Ota::check();
     Ota::Info i = Ota::info();
-    char m[140];
+    char m[200];
     if (i.st == Ota::St::Available) snprintf(m, sizeof(m), "DoorKey 새 버전 v%s 있음 (현재 %s) — 'update'를 보내면 설치", i.latest, FW_VERSION);
     else if (i.st == Ota::St::Latest) snprintf(m, sizeof(m), "DoorKey %s — 최신 버전", FW_VERSION);
+    else if (i.latest[0] && strcmp(i.latest, FW_VERSION) == 0)
+      snprintf(m, sizeof(m), "DoorKey %s — 최신 버전 (방금 확인은 실패: %.80s)", FW_VERSION, i.err);
     else snprintf(m, sizeof(m), "DoorKey 업데이트 확인 실패: %s", i.err);
     sendNotify(m);
     setCmdLast("check");
