@@ -83,16 +83,27 @@ async function tick(env: Env): Promise<void> {
         // 진단: 이 기기가 문 상태를 주는지 (door가 들어간 항목 기록)
         const doorAttrs: string[] = [];
         for (const [cap, attrs] of Object.entries<any>(main)) for (const [a, v] of Object.entries<any>(attrs ?? {})) if (/door|lock|wrinkle|jobstate|machinestate|remotecontrol/i.test(cap + a)) doorAttrs.push(`${cap}.${a}=${JSON.stringify(v?.value)?.slice(0, 200)}`);
-        await kvPut(env.DB, `ldr_door:${d.name}`, JSON.stringify({ ts: t, attrs: doorAttrs, caps: Object.keys(main).length }), 7 * 86400);
-        const wrinkle = /wrinkle|anticrease/i.test(String(job));
-        if ((machine === "run" || machine === "pause") && wrinkle) {
+        if (machine === "run" || st.phase !== "idle") await kvPut(env.DB, `ldr_door:${d.name}`, JSON.stringify({ ts: t, attrs: doorAttrs, caps: Object.keys(main).length }), 7 * 86400);
+        // 건조기 구김 방지: 설정(dryerWrinklePrevent on/off)과 동작 상태(operatingState, 평소 ready)
+        const wp = main["custom.dryerWrinklePrevent"];
+        const wpState = String(wp?.operatingState?.value ?? "");
+        const wrinkle = /wrinkle|anticrease/i.test(String(job)) || (!!wpState && !/^(ready|finished|finish|stop|none|)$/i.test(wpState));
+        const remoteOk = main.remoteControlStatus?.remoteControlEnabled?.value === "true";
+        if (wrinkle && st.phase !== "idle") {
           // 건조는 끝났고 구김 방지(약 2~3시간 간헐 회전) 중: 문을 열면 멈춤
           if (st.phase === "run") await notifyDone(env, d, st, t, "구김 방지 중");
           if (st.phase === "done") st.wrinkle = true;
           st.next = t + RUN_POLL;
         } else if (machine === "run" || machine === "pause") {
           if (st.phase === "done") await addEvent(env.DB, "laundry", { name: d.name, ev: "restart" });
-          if (st.phase !== "run") await addEvent(env.DB, "laundry", { name: d.name, ev: "start", job });
+          if (st.phase !== "run") {
+            await addEvent(env.DB, "laundry", { name: d.name, ev: "start", job });
+            // 구김 방지 자동 켜기 (스마트 컨트롤이 켜져 있을 때만 명령이 먹음)
+            if (wp?.dryerWrinklePrevent?.value === "off" && remoteOk) {
+              const c = await stGet(env, `/v1/devices/${d.id}/commands`, { commands: [{ component: "main", capability: "custom.dryerWrinklePrevent", command: "setDryerWrinklePrevent", arguments: ["on"] }] });
+              await addEvent(env.DB, "laundry", { name: d.name, ev: "wrinkle_on", ok: c.ok, err: c.err ?? null });
+            }
+          }
           st.phase = "run";
           st.job = job;
           st.remindAt = undefined;
