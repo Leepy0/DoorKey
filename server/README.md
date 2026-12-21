@@ -19,7 +19,8 @@ ESP는 그대로 두고, 알림·귀가 기록을 이 Worker가 받아 텔레그
 5. ESP 웹 UI › 시스템
    - 알림 URL: `https://doorkey-bot.<계정>.workers.dev/ntfy/<NTFY_PATH>`
    - 귀가 기록 URL: `https://doorkey-bot.<계정>.workers.dev/trace?k=<TRACE_KEY>`
-   - ntfy 명령 토픽·ntfy 토큰은 그대로
+   - 명령 토픽 URL: `https://doorkey-bot.<계정>.workers.dev/cmd/<NTFY_PATH>` (ntfy.sh 하루 메시지 한도를 안 씀. 예전 ntfy 토픽이어도 동작은 하지만 한도에 걸리면 명령이 안 감)
+   - ntfy 토큰은 그대로 (Worker가 `NTFY_TOKEN`과 비교)
 
 ## 로컬 테스트
 

@@ -4,12 +4,13 @@
 //   POST /ntfy/<경로>   ESP 일반 알림 (ntfy 형식)
 //   POST /ntfy          ESP 귀가 평가 알림 (ntfy JSON 형식)
 //   POST /trace         ESP 귀가 기록 (Apps Script 규약)
+//   GET  /cmd/<경로>/json ESP 명령 읽기 (ntfy poll 형식, ESP 명령 토픽 주소를 여기로)
 //   GET  /st/login?k=.. SmartThings 로그인 (봇 전용 OAuth 앱)
 //   GET  /st/callback   SmartThings 로그인 뒤 돌아오는 곳
 //   GET  /health        살아 있음
 import { type Env, text } from "./env";
 import { handleTelegram, handleSetup } from "./bot";
-import { handleNtfyJson, handleNtfyText } from "./ntfy";
+import { handleCmdPoll, handleNtfyJson, handleNtfyText } from "./ntfy";
 import { handleTrace } from "./trace";
 import { handleStCallback, handleStLogin } from "./st";
 import { buildReport } from "./report";
@@ -29,6 +30,8 @@ export default {
       } else if (req.method === "GET") {
         if (path === "/setup") return await handleSetup(env, url);
         if (path === "/health") return text("ok");
+        const cm = /^\/cmd\/([^/]+)\/json$/.exec(path);
+        if (cm) return await handleCmdPoll(env, req, decodeURIComponent(cm[1]), url);
         if (path === "/st/login") return await handleStLogin(env, url);
         if (path === "/st/callback") return await handleStCallback(env, url);
       }

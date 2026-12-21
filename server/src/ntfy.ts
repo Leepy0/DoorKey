@@ -3,7 +3,7 @@
 //   귀가 평가: POST /ntfy  JSON {topic: NTFY_PATH, title, message, tags, actions:[{label, body:"label <ep> <kind>"}]}
 import { type Env, bearer, fixUrl, now, safeEqual, text } from "./env";
 import { broadcast, type Button } from "./telegram";
-import { addEvent, kvPut } from "./store";
+import { addEvent, kvGet, kvPut } from "./store";
 import { isQuiet } from "./priority";
 
 function authorized(env: Env, req: Request, topic: string): boolean {
@@ -93,18 +93,41 @@ async function fallback(env: Env, title: string, msg: string): Promise<void> {
 // 마지막 명령 전송 실패 이유 (텔레그램 답에 보여 준다)
 export let lastCmdError = "";
 
-// ESP 명령 토픽에 한 줄 올린다 (ESP가 15초~1분마다 읽음)
+// ESP가 명령을 Worker에서 직접 읽고 있다고 볼 시간 (ESP 확인 주기 15초~1분보다 넉넉히)
+const CMD_LOCAL_FRESH_SEC = 600;
+
+// ESP 명령 한 줄을 보낸다. 명령은 항상 D1 대기열에 넣고(ESP가 GET /cmd/<NTFY_PATH>/json 으로 읽음),
+// ESP가 최근에 Worker에서 읽지 않았으면(아직 명령 주소가 ntfy) ntfy 명령 토픽에도 올린다.
+// ntfy.sh 무료 한도(하루 메시지 수, Cloudflare 공용 IP 기준)에 걸리지 않으려고 Worker 대기열을 우선한다
 export async function publishCmd(env: Env, cmd: string): Promise<boolean> {
+  let queued = false;
+  try {
+    await env.DB.prepare("INSERT INTO cmds (ts, msg) VALUES (?, ?)").bind(now(), cmd).run();
+    queued = true;
+  } catch (e) {
+    console.log(`명령 대기열 저장 실패: ${e}`);
+  }
+  const seen = Number((await kvGet(env.DB, "cmd_poll").catch(() => null)) || 0);
+  if (queued && now() - seen < CMD_LOCAL_FRESH_SEC) {
+    lastCmdError = "";
+    return true;
+  }
+  return publishNtfyCmd(env, cmd);
+}
+
+async function publishNtfyCmd(env: Env, cmd: string): Promise<boolean> {
   const url = fixUrl(env.NTFY_CMD_URL);
   if (!url) {
-    lastCmdError = "NTFY_CMD_URL 없음";
+    lastCmdError = "ESP가 Worker에서 명령을 읽지 않고 있고 NTFY_CMD_URL도 없음";
     return false;
   }
   const headers: Record<string, string> = { "Content-Type": "text/plain; charset=utf-8" };
   const tok = (env.NTFY_TOKEN || "").trim();
   if (tok) headers.Authorization = `Bearer ${tok}`;
+  let status = 0;
   try {
     const r = await fetch(url, { method: "POST", headers, body: cmd });
+    status = r.status;
     if (!r.ok) {
       const t = (await r.text().catch(() => "")).slice(0, 160);
       lastCmdError = `ntfy HTTP ${r.status} ${t}`.trim();
@@ -115,7 +138,40 @@ export async function publishCmd(env: Env, cmd: string): Promise<boolean> {
     lastCmdError = `연결 실패: ${String(e).slice(0, 160)}`;
     console.log(`ntfy 명령 전송 실패: ${lastCmdError}`);
     return false;
+  } finally {
+    // ntfy로 몇 번 보냈는지·한도에 걸렸는지 나중에 셀 수 있게 기록
+    await addEvent(env.DB, "ntfy_pub", { cmd: cmd.split(" ")[0], status }).catch(() => {});
   }
+}
+
+// ESP 명령 읽기: ntfy poll API 흉내 (GET /cmd/<NTFY_PATH>/json?poll=1&since=<id|10m>)
+// 응답은 JSON Lines {"id","time","event":"message","message"}. id는 "c<번호>"
+export async function handleCmdPoll(env: Env, req: Request, topic: string, url: URL): Promise<Response> {
+  if (!authorized(env, req, topic)) return text("not found", 404);
+  const since = url.searchParams.get("since") || "";
+  let rows: { id: number; ts: number; msg: string }[];
+  const idm = /^c(\d+)$/.exec(since);
+  if (idm) {
+    rows = (await env.DB.prepare("SELECT id, ts, msg FROM cmds WHERE id > ? ORDER BY id LIMIT 20").bind(Number(idm[1])).all<any>())
+      .results;
+  } else {
+    // 처음이거나 예전 ntfy 메시지 ID: 지정한 기간(기본 10분)치
+    const dm = /^(\d+)([smh])$/.exec(since);
+    const sec = dm ? Number(dm[1]) * { s: 1, m: 60, h: 3600 }[dm[2] as "s" | "m" | "h"] : 600;
+    rows = (
+      await env.DB.prepare("SELECT id, ts, msg FROM cmds WHERE ts >= ? ORDER BY id LIMIT 20")
+        .bind(now() - Math.min(sec, 86400))
+        .all<any>()
+    ).results;
+  }
+  // ESP가 여기서 읽는 중이라는 표시 (쓰기는 1분에 한 번 이하)
+  const t = now();
+  const seen = Number((await kvGet(env.DB, "cmd_poll").catch(() => null)) || 0);
+  if (t - seen >= 60) await kvPut(env.DB, "cmd_poll", String(t)).catch(() => {});
+  const body = rows
+    .map((r) => JSON.stringify({ id: `c${r.id}`, time: r.ts, event: "message", topic: "cmd", message: r.msg }))
+    .join("\n");
+  return new Response(body ? body + "\n" : "", { headers: { "Content-Type": "application/x-ndjson" } });
 }
 
 export { KIND_KO };

@@ -95,6 +95,7 @@ export async function kvTake(db: D1Database, k: string): Promise<string | null> 
 
 export async function cleanup(db: D1Database): Promise<void> {
   await db.prepare("DELETE FROM kv WHERE exp IS NOT NULL AND exp < ?").bind(now()).run();
+  await db.prepare("DELETE FROM cmds WHERE ts < ?").bind(now() - 86400).run();
 }
 
 function safeParse(s: string): any {
