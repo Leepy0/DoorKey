@@ -250,6 +250,16 @@ void presPollNow() {
 // presItvSec 주기로 조회 (조회는 net 태스크가 한다). 402·429로 멈춘 동안은 건너뛴다
 static void presPoll(int slot, const Rt& r, uint32_t now) {
   const Device& dv = Store::devices()[slot];
+  if (r.st == St::Unseen && dv.presId[0]) {
+    // 첫 '외출'을 받았으면 두 번째 확인을 당긴다. 조회 결과 하나에 한 번만 (실패해도 몰아서 부르지 않게)
+    static uint32_t pulledFor[MAX_DEVICES];
+    Net::Pres p = Net::pres(slot);
+    if (p.val == 0 && p.awayRun > 0 && p.awayRun < PRES_CONFIRM_N && p.okMs != pulledFor[slot] && awayMatches(r, p, now)) {
+      pulledFor[slot] = p.okMs;
+      uint32_t at = p.okMs + PRES_CONFIRM_SEC * 1000UL;
+      if ((int32_t)(presNextMs[slot] - at) > 0) presNextMs[slot] = at;
+    }
+  }
   if (!dv.presId[0] || (int32_t)(now - presNextMs[slot]) < 0) return;
   if (Net::stBlockedSec()) return;
   if (Net::requestPresence(slot, dv.name, dv.presId)) presNextMs[slot] = now + presItvSec(r, now) * 1000UL;
@@ -258,7 +268,7 @@ static void presPoll(int slot, const Rt& r, uint32_t now) {
 // ---------------------------------------------------------------- 귀가 기록 (Trace)
 //
 // 귀가(또는 미감지 뒤 다시 감지) 판정 순간부터 ARR_TAIL_SEC 뒤에 한 건으로 기록한다.
-// 그 사이 초당 최대 RSSI를 계속 모아, 가장 가까웠던 순간(≈ 현관 통과)과 문이 열린 순간을 비교할 수 있게 한다.
+// 그 사이 초당 최대 RSSI를 계속 모아, 신호 변화와 문이 열린 순간을 나중에 비교할 수 있게 한다.
 
 static const uint16_t ARR_HEAD_SEC = 60;  // 판정 전 곡선
 static const uint16_t ARR_TAIL_SEC = 90;  // 판정 후 곡선
@@ -432,7 +442,8 @@ static void epFinish(int slot, uint32_t now) {
   d["c0"] = (int32_t)(from * 1000) - (int32_t)e.confirmMs;
   curveJson(r, from, endSec, d["curve"].to<JsonArray>());
 
-  // 가장 가까웠던 순간 (판정 10초 전부터). 같은 최대값이 여럿이면 처음 것
+  // 신호가 가장 셌던 순간 (판정 10초 전부터). 같은 최대값이 여럿이면 처음 것.
+  // ESP가 방 안에 있으면 현관 도착이 아니라 집 안에서 ESP 옆을 지난 때일 수 있어, 열림이 일렀는지 따지는 데 쓰지 않는다
   int8_t best = -127;
   uint32_t bestSec = 0;
   for (uint32_t s = validFrom(r, cSec >= 10 ? cSec - 10 : 0); s <= endSec; s++) {
@@ -441,20 +452,16 @@ static void epFinish(int slot, uint32_t now) {
       bestSec = s;
     }
   }
-  int32_t peakDt = 0;
   if (best > -127) {
-    peakDt = (int32_t)(bestSec * 1000 + 500) - (int32_t)e.confirmMs;
     d["peak"] = best;
-    d["peakDt"] = peakDt;
-    // 최대값 3dB 안쪽인 구간 (현관 앞에 머문 구간 추정)
+    d["peakDt"] = (int32_t)(bestSec * 1000 + 500) - (int32_t)e.confirmMs;
+    // 최대값 3dB 안쪽인 구간
     uint32_t a = bestSec, b = bestSec;
     while (a > 0 && secValid(r, a - 1) && r.sec[(a - 1) % 300] >= best - 3) a--;
     while (b < endSec && secValid(r, b + 1) && r.sec[(b + 1) % 300] >= best - 3) b++;
     JsonArray nd = d["nearDt"].to<JsonArray>();
     nd.add((int32_t)(a * 1000) - (int32_t)e.confirmMs);
     nd.add((int32_t)(b * 1000 + 999) - (int32_t)e.confirmMs);
-    if (respDt >= 0) d["openToPeak"] = peakDt - respDt;  // +: 가장 가까워지기 전에 열림, -: 지나간 뒤 열림
-    if (lockDt >= 0) d["lockToPeak"] = peakDt - lockDt;  // 같은 기준, 도어락이 실제로 열린 시각으로
   }
   if (lockDt >= 0) {
     d["lockDt"] = lockDt;
@@ -465,12 +472,7 @@ static void epFinish(int slot, uint32_t now) {
   if (!e.ask) return;
   char m[200];
   if (e.opened && respDt >= 0) {
-    int32_t lead = best > -127 ? peakDt - respDt : 0;
-    if (best > -127)
-      snprintf(m, sizeof(m), "%s 귀가 — 감지 후 %.1f초에 열림, 가장 가까웠던 때는 %s %.1f초. 어땠나요?", devName(slot),
-               respDt / 1000.0f, lead >= 0 ? "열린 뒤" : "열리기", fabsf(lead / 1000.0f));
-    else
-      snprintf(m, sizeof(m), "%s 귀가 — 감지 후 %.1f초에 열림. 어땠나요?", devName(slot), respDt / 1000.0f);
+    snprintf(m, sizeof(m), "%s 귀가 — 감지 후 %.1f초에 열림. 어땠나요?", devName(slot), respDt / 1000.0f);
   } else if (e.opened) {
     snprintf(m, sizeof(m), "%s 귀가 — 문 열기 요청 결과를 못 받음. 어땠나요?", devName(slot));
   } else {
@@ -603,9 +605,13 @@ static void handleReseen(int slot, Rt& r, const Ble::Det& d, const Params& P) {
     setStBle(slot, St::Home, "다시 감지 (%d dBm, %lu분 만에)", d.rssi, (unsigned long)(awaySec / 60));
     return;
   }
-  // 외출이었을 수도 있는 경우: 평가 알림으로 실제로 외출이었는지 묻는다
+  // 외출이었을 수도 있는 경우: 평가 알림으로 실제로 외출이었는지 묻는다 (아래 stayedHome은 제외)
   bool stale = check(slot) == Chk::Stale;
-  epStart(slot, r, d, false, stale ? "st_stale" : "st_home", false, true, awaySec,
+  // 신호가 끊기기 전부터 SmartThings가 계속 '집'이면 나간 적이 없는 것이므로 묻지 않는다 (기록만)
+  Net::Pres p = Net::pres(slot);
+  uint32_t ep = epochNowP();
+  bool stayedHome = !stale && p.val == 1 && p.since && ep && p.since <= ep - awaySec;
+  epStart(slot, r, d, false, stale ? "st_stale" : "st_home", false, !stayedHome, awaySec,
           stale ? "SmartThings 위치 조회 실패" : "SmartThings 위치가 '집'");
   if (stale)  // 조회 실패로 못 연 것은 문제라 로그에 남긴다
     setSt(slot, St::Home, "다시 감지 (%d dBm, %lu분 만에) — SmartThings 위치를 조회하지 못해 열지 않음", d.rssi,

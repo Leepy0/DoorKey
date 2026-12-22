@@ -50,6 +50,7 @@
 #define PRES_POLL_UNSEEN_SEC 300   // 그 뒤 미감지 조회 주기
 #define PRES_POLL_SLOW_SEC   3600  // 집·외출 확정 상태 조회 주기 (화면 표시용)
 #define PRES_CONFIRM_N     2    // '외출'이 이 횟수만큼 연속으로 나와야 외출로 확정 (경계에서 튀는 값 거르기)
+#define PRES_CONFIRM_SEC   15   // 첫 '외출' 뒤 다시 확인하기까지 (다음 주기를 기다리지 않고 당긴다)
 #define PRES_STALE_SEC     180  // 미감지 시작 후 이 시간 넘게 조회 성공이 없으면 '조회 안 됨'
 #define PRES_EARLY_SEC     600  // SmartThings 외출 시각이 BLE 마지막 감지보다 이만큼 앞서도 이번 외출로 인정
 

@@ -100,6 +100,17 @@ static void loadParams() {
   paramsFromJson(doc.as<JsonObjectConst>(), err);
 }
 
+// 1.0.20: 'SmartThings 집 확인 후 열기'가 꺼진 채 저장돼 있던 기기도 한 번 켠다. 그 뒤 웹 UI에서 끄면 끈 대로 둔다
+static void migrateStHome() {
+  if (prefs.getBool("mig_sthome", false)) return;
+  if (!P.requireStHome) {
+    P.requireStHome = true;
+    saveParams();
+    Log::printf("설정: SmartThings '집' 확인 후 열기를 켬 (비컨 키 없는 폰)");
+  }
+  prefs.putBool("mig_sthome", true);
+}
+
 // ---------------------------------------------------------------- 기기
 
 Device* devices() { return D; }
@@ -459,6 +470,7 @@ void begin() {
   mtx = xSemaphoreCreateMutex();
   prefs.begin("doorkey", false);
   loadParams();
+  migrateStHome();
   loadDevices();
 }
 

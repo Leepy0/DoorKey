@@ -44,12 +44,6 @@ export async function buildReport(db: D1Database, days: number): Promise<string>
     why.set(k, (why.get(k) ?? 0) + 1);
   }
   const resp = median(opened.map((e) => e.data.unlock?.respDt).filter((v): v is number => typeof v === "number" && v >= 0));
-  // +: 현관에 가장 가까워지기 전에 열림 (일찍), -: 지나간 뒤 (늦게)
-  const lead = median(
-    opened
-      .map((e) => (typeof e.data.lockToPeak === "number" ? e.data.lockToPeak : e.data.openToPeak))
-      .filter((v): v is number => typeof v === "number"),
-  );
   const labels = new Map<string, number>();
   for (const e of by("label")) labels.set(e.data.kind, (labels.get(e.data.kind) ?? 0) + 1);
   const hours = new Map<number, number>();
@@ -63,18 +57,7 @@ export async function buildReport(db: D1Database, days: number): Promise<string>
   } else {
     L.push(`- 귀가 ${arr.length}회 · 자동 열림 ${opened.length} · 열기 실패 ${failed.length} · 안 열어줌 ${notOpened.length}`);
     if (why.size) L.push(`  안 열어준 이유: ${[...why.entries()].map(([k, n]) => `${k} ${n}`).join(", ")}`);
-    if (resp != null) {
-      let s = `- 감지→열림 중앙 ${sec(resp)}초`;
-      if (lead != null) s += ` · 현관 도착보다 ${sec(Math.abs(lead))}초 ${lead >= 0 ? "일찍" : "늦게"}`;
-      L.push(s);
-    }
-    // 열림 시점 분포: 현관 도착(RSSI 최고점)보다 5초 넘게 일찍 / ±5초 / 5초 넘게 늦게
-    const leads = opened.map((e) => (typeof e.data.lockToPeak === "number" ? e.data.lockToPeak : e.data.openToPeak)).filter((v): v is number => typeof v === "number");
-    if (leads.length) {
-      const early = leads.filter((v) => v > 5000).length;
-      const late = leads.filter((v) => v < -5000).length;
-      L.push(`  열린 시점: 5초 넘게 일찍 ${early} · 제때 ${leads.length - early - late} · 5초 넘게 늦게 ${late}${early >= 3 && early > leads.length / 2 ? " → 엘리베이터 조기 열림 의심 (문 열기 지연 검토)" : ""}`);
-    }
+    if (resp != null) L.push(`- 감지→열림 중앙 ${sec(resp)}초`);
     if (topHours.length) L.push(`- 많이 온 시간: ${topHours.map(([h, n]) => `${h}시 ${n}회`).join(", ")}`);
   }
   if (labels.size)
