@@ -15,7 +15,11 @@ export async function buildLockTime(env: Env): Promise<string> {
   const l = await deviceList(env);
   if (!l.items) return `기기 목록 실패 — ${l.err}`;
   // 도어락은 표준 lock이 아닌 제조사 기능일 수 있어서, 잠금 기능이 있는 기기의 전체 상태에서 'lock' 이름의 값을 찾는다
-  const locks = l.items.filter((d) => d.caps.some((c) => /lock/i.test(c)) && !/kidsLock|childLock/i.test(d.caps.join(",")));
+  // 가전에도 'lock' 이름 기능(버튼 잠금 등)이 있어서, 도어락 이름이거나 잠금 상태 기능이 있는 기기만
+  const isAppliance = (c: string) => /airConditioner|washer|dryer|refrigeration|oven|dishwasher|steamCloset|robotCleaner|tv/i.test(c);
+  const locks = l.items.filter(
+    (d) => !d.caps.some(isAppliance) && (d.caps.some((c) => c === "lock" || /lockstate/i.test(c)) || (/우리집|도어락|현관/.test(d.name) && d.caps.some((c) => /lock/i.test(c)))),
+  );
   const sws = l.items.filter((d) => /도어락|현관/.test(d.name) && d.caps.includes("switch") && !locks.includes(d));
   if (!locks.length) return "잠금 기기를 못 찾았어요";
   const L: string[] = [];
@@ -35,7 +39,7 @@ export async function buildLockTime(env: Env): Promise<string> {
         if (/unlock/i.test(String(v.value)) && v.timestamp) lockAt = Math.max(isNaN(lockAt) ? 0 : lockAt, Date.parse(v.timestamp));
       }
     }
-    L.push(`🔒 ${d.name}: ${found.length ? found.join(" / ") : "잠금 값 없음"}`);
+    if (found.length) L.push(`🔒 ${d.name}: ${found.join(" / ")}`);
   }
   for (const d of sws) {
     const r = await stGet(env, `/v1/devices/${d.id}/components/main/capabilities/switch/status`);
@@ -81,9 +85,11 @@ async function historyPairs(env: Env, locks: Dev[], sws: Dev[]): Promise<string>
     if (typeof h === "string") return `활동 기록: ${h}`;
     ons.push(...h.filter((x) => x.attr === "switch" && x.value === "on"));
   }
+  const raw: Hist[] = [];
   for (const d of locks) {
     const h = await history(env, d, loc);
     if (typeof h === "string") return `활동 기록: ${h}`;
+    raw.push(...h);
     unl.push(...h.filter((x) => /lock/i.test(x.attr) && /unlock/i.test(x.value)));
   }
   const day = Date.now() - 3 * 86400e3;
@@ -92,5 +98,12 @@ async function historyPairs(env: Env, locks: Dev[], sws: Dev[]): Promise<string>
     const u = unl.filter((x) => x.epoch >= on.epoch && x.epoch - on.epoch < 60_000).sort((a, b) => a.epoch - b.epoch)[0];
     pairs.push(`- ${on.dev} 켜짐 ${t3(new Date(on.epoch).toISOString())}${u ? ` → ${u.dev} 열림 ${t3(new Date(u.epoch).toISOString()).slice(6)} (${((u.epoch - on.epoch) / 1000).toFixed(1)}초)` : " → 1분 안에 열림 기록 없음"}`);
   }
-  return pairs.length ? `활동 기록 (최근 3일, 스위치 켜짐 → 열림)\n${pairs.join("\n")}` : `활동 기록: 최근 3일 스위치 켜짐 없음 (열림 기록 ${unl.length}건)`;
+  const lockLog = raw
+    .sort((a, b) => b.epoch - a.epoch)
+    .slice(0, 8)
+    .map((x) => `- ${t3(new Date(x.epoch).toISOString())} ${x.dev} ${x.attr}=${x.value.slice(0, 30)}`);
+  return [
+    pairs.length ? `활동 기록 (최근 3일, 스위치 켜짐 → 열림)\n${pairs.join("\n")}` : `활동 기록: 최근 3일 스위치 켜짐 없음`,
+    `도어락 기록 (최근 ${lockLog.length}건, 값이 바뀔 때만 남음)\n${lockLog.join("\n") || "- 없음"}`,
+  ].join("\n");
 }
