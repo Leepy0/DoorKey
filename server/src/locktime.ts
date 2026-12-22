@@ -1,7 +1,7 @@
 // 가상 스위치 → 문 열기 루틴 지연 재기 (읽기만 함, 명령 안 보냄)
 //   도어락 이름이 들어간 스위치들이 켜진 시각과 도어락이 열린 시각을 SmartThings 기록(초 단위)으로 비교
 import type { Env } from "./env";
-import { deviceList, stGet } from "./st";
+import { deviceList, stGet, type Dev } from "./st";
 
 const t3 = (iso: string) => {
   const t = Date.parse(iso);
@@ -48,6 +48,49 @@ export async function buildLockTime(env: Env): Promise<string> {
     const diff = !isNaN(lockAt) && !isNaN(at) && v.value === "on" ? (lockAt - at) / 1000 : NaN;
     L.push(`🔘 ${d.name}: ${v.value} · ${t3(v.timestamp)}${!isNaN(diff) && diff >= 0 && diff < 120 ? ` → 열림까지 ${diff.toFixed(1)}초` : ""}`);
   }
-  L.push("※ 문이 이미 열린(unlocked) 상태면 열림 시각이 안 바뀌어요. 먼저 잠근 뒤 스위치를 켜고, 문이 열리면 /locktime");
+  // 기기 활동 기록: 스위치가 켜졌다 금방 꺼져도 켜진 시각이 남음
+  const h = await historyPairs(env, locks, sws);
+  L.push(h);
   return L.join("\n");
+}
+
+type Hist = { epoch: number; dev: string; cap: string; attr: string; value: string };
+
+async function history(env: Env, d: { id: string; name: string }, locationId: string): Promise<Hist[] | string> {
+  const q = `locationId=${locationId}&deviceId=${d.id}&limit=40`;
+  let r = await stGet(env, `/v1/history/devices?${q}`);
+  if (!r.ok && (r.status === 404 || r.status === 400)) r = await stGet(env, `/history/devices?${q}`);
+  if (!r.ok) return `${d.name} 기록 조회 실패 — ${r.err}`;
+  return (r.json?.items ?? []).map((x: any) => ({
+    epoch: Number(x.epoch) || Date.parse(x.time),
+    dev: d.name,
+    cap: String(x.capability ?? ""),
+    attr: String(x.attribute ?? ""),
+    value: String(typeof x.value === "object" ? JSON.stringify(x.value) : x.value),
+  }));
+}
+
+async function historyPairs(env: Env, locks: Dev[], sws: Dev[]): Promise<string> {
+  const ls = await stGet(env, "/v1/locations");
+  const loc = ls.json?.items?.[0]?.locationId;
+  if (!loc) return "활동 기록: 위치를 못 읽음";
+  const ons: Hist[] = [];
+  const unl: Hist[] = [];
+  for (const d of sws) {
+    const h = await history(env, d, loc);
+    if (typeof h === "string") return `활동 기록: ${h}`;
+    ons.push(...h.filter((x) => x.attr === "switch" && x.value === "on"));
+  }
+  for (const d of locks) {
+    const h = await history(env, d, loc);
+    if (typeof h === "string") return `활동 기록: ${h}`;
+    unl.push(...h.filter((x) => /lock/i.test(x.attr) && /unlock/i.test(x.value)));
+  }
+  const day = Date.now() - 3 * 86400e3;
+  const pairs: string[] = [];
+  for (const on of ons.filter((x) => x.epoch > day).sort((a, b) => b.epoch - a.epoch).slice(0, 5)) {
+    const u = unl.filter((x) => x.epoch >= on.epoch && x.epoch - on.epoch < 60_000).sort((a, b) => a.epoch - b.epoch)[0];
+    pairs.push(`- ${on.dev} 켜짐 ${t3(new Date(on.epoch).toISOString())}${u ? ` → ${u.dev} 열림 ${t3(new Date(u.epoch).toISOString()).slice(6)} (${((u.epoch - on.epoch) / 1000).toFixed(1)}초)` : " → 1분 안에 열림 기록 없음"}`);
+  }
+  return pairs.length ? `활동 기록 (최근 3일, 스위치 켜짐 → 열림)\n${pairs.join("\n")}` : `활동 기록: 최근 3일 스위치 켜짐 없음 (열림 기록 ${unl.length}건)`;
 }
