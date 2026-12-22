@@ -118,6 +118,9 @@ export async function stGet(env: Env, path: string, post?: object): Promise<{ ok
 
 // 봇이 쓴 SmartThings 호출 수 (월별). 계정 월 10만 콜 한도를 ESP와 나눠 씀
 const callKey = () => `st_calls:${new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 7)}`;
+export async function stCallsMonth(env: Env): Promise<number> {
+  return parseInt((await kvGet(env.DB, callKey())) || "0", 10) || 0;
+}
 async function countCall(env: Env): Promise<void> {
   const n = parseInt((await kvGet(env.DB, callKey())) || "0", 10) || 0;
   await kvPut(env.DB, callKey(), String(n + 1), 40 * 86400);

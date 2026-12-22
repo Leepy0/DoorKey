@@ -5,7 +5,7 @@ import { publishCmd, KIND_KO, lastCmdError } from "./ntfy";
 import { addEvent, kvGet, kvPut, kvTake } from "./store";
 import { buildEspStatus, buildReport, buildStatus } from "./report";
 import { askClaude, caps, dailyCost, monthlyCost } from "./claude";
-import { buildStDevices, describe, stRun, type StJob } from "./st";
+import { buildStDevices, describe, stCallsMonth, stRun, type StJob } from "./st";
 import { laundryOut } from "./laundry";
 import { buildBriefing, setHomeLocation } from "./briefing";
 
@@ -19,7 +19,7 @@ const HELP = [
   "/st SmartThings 기기 목록",
   "/brief 오늘 날씨·미세먼지·집 상태 (05~09시 드레스룸 조명이 처음 켜지면 자동)",
   "/home 동네 이름  브리핑 날씨용 집 위치 저장 (예: /home 서울 역삼동)",
-  "/usage 오늘·이번 달 자연어(Claude) 사용 금액",
+  "/usage 오늘·이번 달 자연어(Claude) 사용 금액, 봇 SmartThings 호출 수",
   "명령 말고 그냥 말로 물어봐도 돼요 (예: 오늘 누가 들어왔어?, ESP 재부팅해 줘)",
   "매주 월요일 09:00에 지난주 귀가 리포트를 보냅니다.",
 ].join("\n");
@@ -118,7 +118,7 @@ async function onMessage(env: Env, m: any): Promise<void> {
       return;
     case "/usage": {
       const c = caps(env);
-      await reply(env, chatId, `자연어(Claude) 사용\n- 오늘: $${(await dailyCost(env)).toFixed(4)} / 한도 $${c.day}\n- 이번 달: $${(await monthlyCost(env)).toFixed(4)} / 한도 $${c.month}`);
+      await reply(env, chatId, `자연어(Claude) 사용\n- 오늘: $${(await dailyCost(env)).toFixed(4)} / 한도 $${c.day}\n- 이번 달: $${(await monthlyCost(env)).toFixed(4)} / 한도 $${c.month}\n\nSmartThings 호출 (봇)\n- 이번 달: ${await stCallsMonth(env)}회 (ESP 호출은 별도)`);
       return;
     }
     default: {
