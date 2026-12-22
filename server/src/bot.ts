@@ -12,6 +12,7 @@ import { cancelSchedule, listSchedules } from "./sched";
 import { allOff, awayCheckNow } from "./away";
 import { prepareScene, runScene, type SceneJob } from "./scene";
 import { airReport } from "./air";
+import { buildLockTime } from "./locktime";
 import { fmtStUsage, stUsage } from "./budget";
 
 const HELP = [
@@ -29,6 +30,7 @@ const HELP = [
   "/scene [이름] SmartThings 장면 목록 / 실행 (확인 버튼)",
   "/away 지금 켜진 조명·냉난방 점검 + 모두 끄기 (모두 외출하면 자동)",
   "/air [방] [시간] 방마다 공기·온습도 지금 값과 추이 (예: /air 아이방 48)",
+  "/locktime 도어락 스위치 켜진 시각과 문 열린 시각 차이 (읽기만)",
   "/trash 요일 종류 분리수거 요일 저장 (예: /trash 월 목 일반쓰레기, 화 재활용)",
   "명령 말고 그냥 말로 물어봐도 돼요 (예: 오늘 누가 들어왔어?, ESP 재부팅해 줘)",
   "매주 월요일 09:00에 지난주 귀가 리포트를 보냅니다.",
@@ -149,6 +151,9 @@ async function onMessage(env: Env, m: any): Promise<void> {
         const h = /^\d+$/.test(args[0] || "") ? +args[0] : 24;
         await reply(env, chatId, await airReport(env, h, args.filter((a) => !/^\d+$/.test(a)).join(" ")));
       }
+      return;
+    case "/locktime":
+      await reply(env, chatId, await buildLockTime(env));
       return;
     case "/trash":
       await reply(env, chatId, await setTrashDays(env, args.join(" ")));
