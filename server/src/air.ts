@@ -162,3 +162,24 @@ export async function airLine(env: Env): Promise<string | null> {
   if (now() - j.ts > 1800 || !j.list?.length) return null;
   return `- 실내: ${(j.list as Reading[]).map((x) => `${where(x)} ${fmtAir(x)}`).join(" / ")}`;
 }
+
+// 브리핑용: 조치가 필요한 방만 한 줄 (없으면 null). 오프라인·습한 방(세탁실 등 습도)은 제외됨
+export async function airIssueLine(env: Env): Promise<string | null> {
+  const last = await kvGet(env.DB, "air_last");
+  if (!last) return null;
+  const j = JSON.parse(last);
+  if (now() - j.ts > 1800) return null;
+  const byRoom = new Map<string, { acts: Set<string>; vals: string[] }>();
+  for (const x of (j.list ?? []) as Reading[]) {
+    const room = x.room || x.dev;
+    const r = byRoom.get(room) ?? { acts: new Set<string>(), vals: [] };
+    const humOk = !NO_HUM_ROOM.test(`${x.room}${x.dev}`);
+    if ((x.co2 ?? 0) >= 1000) r.acts.add("환기"), r.vals.push(`CO₂ ${Math.round(x.co2!)}`);
+    if (humOk && (x.hum ?? 0) >= 70) r.acts.add("제습"), r.vals.push(`습도 ${Math.round(x.hum!)}%`);
+    if (humOk && x.hum != null && x.hum <= 30) r.acts.add("가습"), r.vals.push(`습도 ${Math.round(x.hum)}%`);
+    if ((x.pm25 ?? 0) >= 35) r.acts.add("공기청정기"), r.vals.push(`초미세 ${Math.round(x.pm25!)}`);
+    byRoom.set(room, r);
+  }
+  const out = [...byRoom.entries()].filter(([, r]) => r.acts.size).map(([room, r]) => `${room} ${[...r.acts].join("·")} 필요 (${[...new Set(r.vals)].join(", ")})`);
+  return out.length ? `🌬 ${out.join(" / ")}` : null;
+}

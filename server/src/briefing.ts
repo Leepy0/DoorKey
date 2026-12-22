@@ -5,7 +5,7 @@ import { type Env, kstHour, now } from "./env";
 import { addEvent, kvGet, kvPut } from "./store";
 import { broadcast } from "./telegram";
 import { deviceList, stGet } from "./st";
-import { airLine } from "./air";
+import { airIssueLine } from "./air";
 
 const START_H = 5;
 const END_H = 9; // 9시 전까지
@@ -35,56 +35,59 @@ export async function morningTick(env: Env): Promise<void> {
   if (!fired) return;
   await kvPut(env.DB, `brief:${day}`, "1", 2 * 86400);
   const msg = await buildBriefing(env);
-  await broadcast(env, `☀️ 좋은 아침이에요 (${fired} 켜짐)\n${msg}`);
+  await broadcast(env, `좋은 아침이에요\n${msg}`);
   await addEvent(env.DB, "briefing", { by: fired });
 }
 
+// 서너 줄로 한눈에: 날씨(+우산) · 미세먼지(나쁠 때만) · 실내 공기(조치 필요할 때만) · 세탁물·배출(해당할 때만)
 export async function buildBriefing(env: Env): Promise<string> {
   const lines: string[] = [];
   const loc = await homeLocation(env);
-  if (!loc) lines.push("- 날씨: 집 위치를 몰라요. `/home 동네 이름`으로 알려 주세요 (예: /home 서울 역삼동)");
+  if (!loc) lines.push("☀ 날씨: 집 위치를 몰라요. /home 동네 이름 으로 알려 주세요");
   else {
     try {
       const w = await fetchJson(
-        `https://api.open-meteo.com/v1/forecast?latitude=${loc.lat}&longitude=${loc.lon}&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,weather_code&hourly=precipitation_probability&timezone=Asia%2FSeoul&forecast_days=2`,
+        `https://api.open-meteo.com/v1/forecast?latitude=${loc.lat}&longitude=${loc.lon}&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code&hourly=precipitation_probability&timezone=Asia%2FSeoul&forecast_days=1`,
       );
       const d = w.daily ?? {};
-      const pop = d.precipitation_probability_max?.[0];
+      const pop = d.precipitation_probability_max?.[0] ?? 0;
       const hourly: number[] = w.hourly?.precipitation_probability ?? [];
-      // 비 올 가능성이 가장 높은 시간대 (07~22시)
       let peakH = -1;
       for (let i = 7; i < Math.min(23, hourly.length); i++) if (peakH < 0 || hourly[i] > hourly[peakH]) peakH = i;
-      lines.push(`- 날씨: ${WMO[d.weather_code?.[0]] ?? "?"}, ${round(d.temperature_2m_min?.[0])}~${round(d.temperature_2m_max?.[0])}°C`);
-      lines.push(`- 강수 확률: ${pop ?? "?"}%${peakH >= 0 && hourly[peakH] >= 30 ? ` (가장 높은 때 ${peakH}시 ${hourly[peakH]}%)` : ""}${(pop ?? 0) >= 50 ? " → 우산 챙기세요 ☔" : (pop ?? 0) >= 30 ? " → 작은 우산 있으면 좋아요" : ""}`);
-      // 내일 (저녁에 물어봐도 쓸모 있게)
-      const pop2 = d.precipitation_probability_max?.[1];
-      if (d.weather_code?.[1] != null)
-        lines.push(`- 내일: ${WMO[d.weather_code[1]] ?? "?"}, ${round(d.temperature_2m_min?.[1])}~${round(d.temperature_2m_max?.[1])}°C, 강수 확률 ${pop2 ?? "?"}%${(pop2 ?? 0) >= 50 ? " ☔" : ""}`);
+      const code = d.weather_code?.[0];
+      // 강수 확률이 낮으면 '이슬비' 같은 날씨 코드 대신 흐림 정도로만
+      const sky = pop < 30 && code >= 51 ? (code >= 71 && code <= 77 ? "흐림(눈 가능성 낮음)" : "흐림") : (WMO[code] ?? "?");
+      const umbrella = pop >= 50 ? `, 우산 챙기세요 ☔ (비 ${pop}%${peakH >= 0 && hourly[peakH] >= 50 ? `, ${peakH}시쯤` : ""})` : pop >= 30 ? `, 작은 우산 (비 ${pop}%)` : "";
+      lines.push(`${pop >= 50 ? "☔" : "☀"} ${sky}, ${round(d.temperature_2m_min?.[0])}~${round(d.temperature_2m_max?.[0])}°C${umbrella}`);
     } catch (e) {
-      lines.push(`- 날씨: 조회 실패 (${String(e).slice(0, 60)})`);
+      lines.push(`☀ 날씨 조회 실패`);
     }
     try {
       const a = await fetchJson(`https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${loc.lat}&longitude=${loc.lon}&hourly=pm10,pm2_5&timezone=Asia%2FSeoul&forecast_days=1`);
       const pm10 = maxDay(a.hourly?.pm10);
       const pm25 = maxDay(a.hourly?.pm2_5);
-      lines.push(`- 미세먼지(낮 최고): ${grade(pm10, [30, 80, 150])} ${round(pm10)} · 초미세 ${grade(pm25, [15, 35, 75])} ${round(pm25)}${(pm25 ?? 0) > 35 || (pm10 ?? 0) > 80 ? " → 마스크 챙기세요 😷" : ""}`);
-    } catch (e) {
-      lines.push(`- 미세먼지: 조회 실패`);
+      const bad25 = (pm25 ?? 0) > 35;
+      const bad10 = (pm10 ?? 0) > 80;
+      if (bad25 || bad10) lines.push(`😷 ${bad25 ? `초미세먼지 ${grade(pm25, [15, 35, 75])}` : `미세먼지 ${grade(pm10, [30, 80, 150])}`}, 마스크 챙기세요`);
+    } catch {
+      /* 미세먼지는 나쁠 때만 보여 주므로 실패는 생략 */
     }
   }
-  // 집 상태: 세탁물 방치
-  const l = await deviceList(env);
-  const left: string[] = [];
-  for (const d of (l.items ?? []).filter((d) => d.caps.some((c) => /washerOperatingState|dryerOperatingState/.test(c)))) {
-    const st = JSON.parse((await kvGet(env.DB, `ldr:${d.id}`)) || "{}");
-    if (st.phase === "done") left.push(d.name);
-    if (st.phase === "run") left.push(`${d.name}(도는 중)`);
-  }
-  lines.push(`- 세탁: ${left.length ? left.join(", ") + " 확인 필요" : "남은 것 없음"}`);
-  // 실내 공기: 10분마다 모든 센서를 보는 값 (방·센서 이름 포함)
-  const air = await airLine(env);
+  const air = await airIssueLine(env);
   if (air) lines.push(air);
-  // 분리수거·쓰레기 배출
+  // 세탁물: 끝났는데 안 꺼낸 것 / 도는 중
+  const l = await deviceList(env);
+  const done: string[] = [];
+  const run: string[] = [];
+  for (const d of (l.items ?? []).filter((d) => d.caps.some((c) => /washerOperatingState|dryerOperatingState|steamClosetOperatingState/.test(c)))) {
+    const st = JSON.parse((await kvGet(env.DB, `ldr:${d.id}`)) || "{}");
+    if (st.phase === "done") {
+      const h = st.doneAt ? Math.round((now() - st.doneAt) / 3600) : null;
+      done.push(h ? `${d.name} ${h}시간 전` : d.name);
+    }
+    if (st.phase === "run") run.push(d.name);
+  }
+  if (done.length || run.length) lines.push(`👕 ${[done.length ? `${done.join("·")} 끝남, 꺼내 주세요` : "", run.length ? `${run.join("·")} 도는 중` : ""].filter(Boolean).join(" / ")}`);
   const trash = await trashLine(env);
   if (trash) lines.push(trash);
   return lines.join("\n");
@@ -223,7 +226,6 @@ async function trashLine(env: Env): Promise<string | null> {
   if (!Object.keys(t).length) return null;
   const wd = new Date(Date.now() + 9 * 3600e3).getUTCDay();
   const today = t[wd] ?? [];
-  const tmr = t[(wd + 1) % 7] ?? [];
-  if (!today.length && !tmr.length) return null;
-  return `- 배출: ${today.length ? `오늘 ${today.join(", ")}` : "오늘 없음"}${tmr.length ? ` · 내일 ${tmr.join(", ")}` : ""}`;
+  if (!today.length) return null;
+  return `🗑 오늘 ${today.join("·")} 배출`;
 }
