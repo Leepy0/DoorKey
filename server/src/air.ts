@@ -27,7 +27,7 @@ const RULES: { key: keyof Air; name: string; high: boolean; on: number; off: num
 const UNIT: Record<string, string> = { co2: "ppm", hum: "%", pm25: "㎍/㎥", pm10: "㎍/㎥", temp: "℃" };
 const KO: Record<string, string> = { co2: "CO₂", hum: "습도", pm25: "초미세먼지", pm10: "미세먼지", temp: "온도" };
 
-export const where = (r: { dev: string; room: string }) => (r.room ? `${r.room} ${r.dev}` : r.dev);
+export const where = (r: { dev: string; room: string }) => (r.room && !r.dev.includes(r.room) ? `${r.room} ${r.dev}` : r.dev);
 
 function sensors(items: Dev[]): Dev[] {
   return items.filter((d) => AIR_CAPS.some((c) => d.caps.includes(c)) && !d.caps.some((c) => NOT_SENSOR_CAP.test(c)));
@@ -55,10 +55,12 @@ async function readAll(env: Env): Promise<Reading[]> {
   const ss = sensors(l.items ?? []);
   if (!ss.length) return [];
   const out: Reading[] = [];
-  const r = await stGet(env, "/v1/devices?includeStatus=true");
+  // 오프라인 센서는 SmartThings에 남은 옛 값이라 뺀다
+  const r = await stGet(env, "/v1/devices?includeStatus=true&includeHealth=true");
   if (r.ok) {
     const byId = new Map<string, any>((r.json?.items ?? []).map((it: any) => [it.deviceId, it]));
     for (const d of ss) {
+      if ((byId.get(d.id)?.healthState?.state ?? byId.get(d.id)?.health?.state) === "OFFLINE") continue;
       const main = byId.get(d.id)?.components?.find((c: any) => c.id === "main");
       const caps: Record<string, any> = {};
       for (const c of main?.capabilities ?? []) if (c.status) caps[c.id] = c.status;
@@ -68,6 +70,8 @@ async function readAll(env: Env): Promise<Reading[]> {
   }
   if (!out.length)
     for (const d of ss.slice(0, 6)) {
+      const h = await stGet(env, `/v1/devices/${d.id}/health`);
+      if (h.ok && h.json?.state === "OFFLINE") continue;
       const s = await stGet(env, `/v1/devices/${d.id}/components/main/status`);
       const a = s.ok ? readAir(s.json ?? {}) : {};
       if (hasAny(a)) out.push({ id: d.id, dev: d.name, room: d.room, ...a });
@@ -109,9 +113,7 @@ export async function airTick(env: Env): Promise<void> {
   }
   await kvPut(env.DB, "air_alert2", JSON.stringify(state), 7 * 86400);
   if (msgs.length) {
-    // 같은 값을 다른 센서는 어떻게 보는지 함께 (방마다 다를 수 있어서)
-    const others = list.filter((x) => !msgs.some((m) => m.includes(where(x)))).map((x) => `${where(x)} ${fmtAir(x)}`);
-    await broadcast(env, `🌬 실내 공기\n${msgs.join("\n")}${others.length ? `\n(다른 센서: ${others.join(" / ")})` : ""}`);
+    await broadcast(env, msgs.length === 1 ? `🌬 ${msgs[0].slice(2)}` : `🌬 실내 공기\n${msgs.join("\n")}`);
     await addEvent(env.DB, "air_alert", { msgs });
   }
 }
