@@ -28,7 +28,7 @@ const HELP = [
   "/sched 예약 목록 (/sched del 번호 로 지우기). 예약은 말로: 30분 뒤 에어컨 꺼줘, 매일 23시 거실 불 꺼줘",
   "/scene [이름] SmartThings 장면 목록 / 실행 (확인 버튼)",
   "/away 지금 켜진 조명·냉난방 점검 + 모두 끄기 (모두 외출하면 자동)",
-  "/air [시간] 실내 공기 지금 값과 지난 추이 (기준 넘으면 자동 알림)",
+  "/air [방] [시간] 방마다 공기·온습도 지금 값과 추이 (예: /air 아이방 48)",
   "/trash 요일 종류 분리수거 요일 저장 (예: /trash 월 목 일반쓰레기, 화 재활용)",
   "명령 말고 그냥 말로 물어봐도 돼요 (예: 오늘 누가 들어왔어?, ESP 재부팅해 줘)",
   "매주 월요일 09:00에 지난주 귀가 리포트를 보냅니다.",
@@ -145,7 +145,10 @@ async function onMessage(env: Env, m: any): Promise<void> {
       return;
     }
     case "/air":
-      await reply(env, chatId, await airReport(env, parseInt(args[0] || "24", 10) || 24));
+      {
+        const h = /^\d+$/.test(args[0] || "") ? +args[0] : 24;
+        await reply(env, chatId, await airReport(env, h, args.filter((a) => !/^\d+$/.test(a)).join(" ")));
+      }
       return;
     case "/trash":
       await reply(env, chatId, await setTrashDays(env, args.join(" ")));

@@ -5,7 +5,7 @@ import { type Env, kstHour, now } from "./env";
 import { addEvent, kvGet, kvPut } from "./store";
 import { broadcast } from "./telegram";
 import { deviceList, stGet } from "./st";
-import { type Air, fmtAir, readAir } from "./air";
+import { airLine } from "./air";
 
 const START_H = 5;
 const END_H = 9; // 9시 전까지
@@ -81,18 +81,9 @@ export async function buildBriefing(env: Env): Promise<string> {
     if (st.phase === "run") left.push(`${d.name}(도는 중)`);
   }
   lines.push(`- 세탁: ${left.length ? left.join(", ") + " 확인 필요" : "남은 것 없음"}`);
-  // 실내 공기: 10분마다 보는 값이 있으면 그것 (호출 아낌), 없으면 직접 조회
-  let inAir: Air | null = null;
-  const al = await kvGet(env.DB, "air_last");
-  if (al && now() - JSON.parse(al).ts < 1800) inAir = JSON.parse(al);
-  else {
-    const air = (l.items ?? []).find((d) => d.caps.includes("fineDustSensor") || d.caps.includes("dustSensor") || d.caps.includes("carbonDioxideMeasurement"));
-    if (air) {
-      const r = await stGet(env, `/v1/devices/${air.id}/components/main/status`);
-      if (r.ok) inAir = readAir(r.json ?? {});
-    }
-  }
-  if (inAir && fmtAir(inAir)) lines.push(`- 실내: ${fmtAir(inAir)}${(inAir.pm25 ?? 0) > 35 ? " → 공기청정기 추천" : ""}${(inAir.co2 ?? 0) >= 1500 ? " → 환기 추천" : ""}`);
+  // 실내 공기: 10분마다 모든 센서를 보는 값 (방·센서 이름 포함)
+  const air = await airLine(env);
+  if (air) lines.push(air);
   // 분리수거·쓰레기 배출
   const trash = await trashLine(env);
   if (trash) lines.push(trash);

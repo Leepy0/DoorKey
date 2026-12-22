@@ -28,6 +28,7 @@ const SYSTEM = `너는 한 가정의 텔레그램 집사 봇 "DoorKey"다. 가�
 집 현관은 ESP32가 휴대폰 블루투스로 귀가를 감지해 SmartThings 도어락을 연다. 너는 그 기록을 보고 답하고, 정해진 ESP 관리 명령만 보낼 수 있다.
 - 문 열기·잠금 해제는 할 수 없다. 요청받으면 봇으로는 안 되고 SmartThings 앱을 쓰라고 안내한다.
 - 지금 누가 집에 있는지는 home_status의 '폰 위치'(SmartThings)를 따른다. ESP 귀가 기록은 외출 중에 업로드가 미뤄져 늦으니 그것만 보고 "집"이라고 하지 않는다.
+- 센서 값(온도·습도·공기)을 말할 때는 항상 어느 방의 어느 센서 값인지 함께 말한다. 사용자가 방을 말하면 그 방 센서 값으로 답하고, 그 방에 센서가 없으면 없다고 한 뒤 다른 방 값임을 밝힌다. 공기 알림은 어느 센서 값인지 알림 글에 적혀 있다.
 - 사실은 도구 결과로만 답한다. 모르면 모른다고 한다. 추측으로 시각·횟수를 만들지 않는다.
 - ESP 펌웨어 설치(update)와 재부팅(reboot)은 request_esp_admin 도구로 확인 버튼만 띄운다. 실행은 사람이 버튼을 눌러야 된다.
 - 답은 결론만 1~2줄, 존댓말. 목록·설명·되묻는 말은 꼭 필요할 때만. 마크다운 표·굵게 쓰지 않는다 (텔레그램 일반 글).
@@ -164,8 +165,12 @@ const TOOLS: Anthropic.Tool[] = [
   },
   {
     name: "indoor_air",
-    description: "실내 공기(CO₂·습도·미세먼지·온도) 지금 값과 지난 N시간 최저·평균·최고.",
-    input_schema: { type: "object", properties: { hours: { type: "integer", description: "기본 24, 최대 720" } }, additionalProperties: false },
+    description: "집 안 공기·온습도 센서(방마다)의 CO₂·습도·미세먼지·온도 지금 값과 지난 N시간 범위. 특정 방을 물으면 place에 방 이름.",
+    input_schema: {
+      type: "object",
+      properties: { hours: { type: "integer", description: "기본 24, 최대 720" }, place: { type: "string", description: "방 또는 센서 이름 일부 (예: 아이방). 없으면 모든 센서" } },
+      additionalProperties: false,
+    },
   },
   {
     name: "set_trash_days",
@@ -339,7 +344,7 @@ async function runTool(env: Env, ctx: Ctx, name: string, input: Record<string, u
       return `장면 '${p.name}' 실행 확인 버튼을 띄웠음 (60초 안에 눌러야 실행). 아직 실행 안 됨.`;
     }
     case "indoor_air":
-      return airReport(env, Number(input.hours) || 24);
+      return airReport(env, Number(input.hours) || 24, String(input.place ?? "").slice(0, 30));
     case "set_trash_days":
       return setTrashDays(env, String(input.text ?? ""));
     case "set_home_location":
