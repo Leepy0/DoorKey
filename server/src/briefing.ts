@@ -5,6 +5,7 @@ import { type Env, kstHour, now } from "./env";
 import { addEvent, kvGet, kvPut } from "./store";
 import { broadcast } from "./telegram";
 import { deviceList, stGet } from "./st";
+import { type Air, fmtAir, readAir } from "./air";
 
 const START_H = 5;
 const END_H = 9; // 9시 전까지
@@ -45,7 +46,7 @@ export async function buildBriefing(env: Env): Promise<string> {
   else {
     try {
       const w = await fetchJson(
-        `https://api.open-meteo.com/v1/forecast?latitude=${loc.lat}&longitude=${loc.lon}&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,weather_code&hourly=precipitation_probability&timezone=Asia%2FSeoul&forecast_days=1`,
+        `https://api.open-meteo.com/v1/forecast?latitude=${loc.lat}&longitude=${loc.lon}&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,weather_code&hourly=precipitation_probability&timezone=Asia%2FSeoul&forecast_days=2`,
       );
       const d = w.daily ?? {};
       const pop = d.precipitation_probability_max?.[0];
@@ -55,6 +56,10 @@ export async function buildBriefing(env: Env): Promise<string> {
       for (let i = 7; i < Math.min(23, hourly.length); i++) if (peakH < 0 || hourly[i] > hourly[peakH]) peakH = i;
       lines.push(`- 날씨: ${WMO[d.weather_code?.[0]] ?? "?"}, ${round(d.temperature_2m_min?.[0])}~${round(d.temperature_2m_max?.[0])}°C`);
       lines.push(`- 강수 확률: ${pop ?? "?"}%${peakH >= 0 && hourly[peakH] >= 30 ? ` (가장 높은 때 ${peakH}시 ${hourly[peakH]}%)` : ""}${(pop ?? 0) >= 50 ? " → 우산 챙기세요 ☔" : (pop ?? 0) >= 30 ? " → 작은 우산 있으면 좋아요" : ""}`);
+      // 내일 (저녁에 물어봐도 쓸모 있게)
+      const pop2 = d.precipitation_probability_max?.[1];
+      if (d.weather_code?.[1] != null)
+        lines.push(`- 내일: ${WMO[d.weather_code[1]] ?? "?"}, ${round(d.temperature_2m_min?.[1])}~${round(d.temperature_2m_max?.[1])}°C, 강수 확률 ${pop2 ?? "?"}%${(pop2 ?? 0) >= 50 ? " ☔" : ""}`);
     } catch (e) {
       lines.push(`- 날씨: 조회 실패 (${String(e).slice(0, 60)})`);
     }
@@ -76,17 +81,21 @@ export async function buildBriefing(env: Env): Promise<string> {
     if (st.phase === "run") left.push(`${d.name}(도는 중)`);
   }
   lines.push(`- 세탁: ${left.length ? left.join(", ") + " 확인 필요" : "남은 것 없음"}`);
-  // 실내 공기 (에어모니터)
-  const air = (l.items ?? []).find((d) => d.caps.includes("fineDustSensor") || d.caps.includes("dustSensor"));
-  if (air) {
-    const r = await stGet(env, `/v1/devices/${air.id}/components/main/status`);
-    if (r.ok) {
-      const m = r.json ?? {};
-      const in25 = m.fineDustSensor?.fineDustLevel?.value;
-      const co2 = m.carbonDioxideMeasurement?.carbonDioxide?.value;
-      if (in25 != null || co2 != null) lines.push(`- 실내: 초미세 ${in25 ?? "?"}${co2 != null ? ` · CO₂ ${co2}ppm` : ""}${(in25 ?? 0) > 35 ? " → 환기·공기청정기 추천" : ""}`);
+  // 실내 공기: 10분마다 보는 값이 있으면 그것 (호출 아낌), 없으면 직접 조회
+  let inAir: Air | null = null;
+  const al = await kvGet(env.DB, "air_last");
+  if (al && now() - JSON.parse(al).ts < 1800) inAir = JSON.parse(al);
+  else {
+    const air = (l.items ?? []).find((d) => d.caps.includes("fineDustSensor") || d.caps.includes("dustSensor") || d.caps.includes("carbonDioxideMeasurement"));
+    if (air) {
+      const r = await stGet(env, `/v1/devices/${air.id}/components/main/status`);
+      if (r.ok) inAir = readAir(r.json ?? {});
     }
   }
+  if (inAir && fmtAir(inAir)) lines.push(`- 실내: ${fmtAir(inAir)}${(inAir.pm25 ?? 0) > 35 ? " → 공기청정기 추천" : ""}${(inAir.co2 ?? 0) >= 1500 ? " → 환기 추천" : ""}`);
+  // 분리수거·쓰레기 배출
+  const trash = await trashLine(env);
+  if (trash) lines.push(trash);
   return lines.join("\n");
 }
 
@@ -178,3 +187,52 @@ const WMO: Record<number, string> = {
   71: "눈", 73: "눈", 75: "많은 눈", 77: "싸락눈", 80: "소나기", 81: "소나기", 82: "강한 소나기",
   85: "눈보라", 86: "강한 눈보라", 95: "뇌우", 96: "우박 뇌우", 99: "우박 뇌우",
 };
+
+// ── 분리수거·쓰레기 배출 요일 ── kv trash_days = {"1":["재활용"], ...} (0=일 … 6=토, KST)
+const DAYS = "일월화수목금토";
+export async function setTrashDays(env: Env, q: string): Promise<string> {
+  q = q.trim().slice(0, 200);
+  if (!q) {
+    const t = await trashMap(env);
+    if (!Object.keys(t).length) return "배출 요일이 없어요. 예: /trash 월 목 일반쓰레기, 화 재활용, 매일 음식물";
+    return `배출 요일\n${[1, 2, 3, 4, 5, 6, 0].filter((d) => t[d]?.length).map((d) => `- ${DAYS[d]}: ${t[d].join(", ")}`).join("\n")}\n바꾸려면 /trash 새 내용, 지우려면 /trash 없음`;
+  }
+  if (/^(없음|지움|삭제|clear)$/.test(q)) {
+    await kvPut(env.DB, "trash_days", "{}");
+    return "배출 요일 지움";
+  }
+  const map: Record<number, string[]> = {};
+  for (const seg of q.split(/[,;\n]/)) {
+    const words = seg.trim().replace(/요일/g, "").split(/[\s·/]+/).filter(Boolean);
+    let days: number[] = [];
+    let i = 0;
+    for (; i < words.length; i++) {
+      const w = words[i];
+      if (w === "매일") days.push(0, 1, 2, 3, 4, 5, 6);
+      else if (w === "평일") days.push(1, 2, 3, 4, 5);
+      else if (w === "주말") days.push(0, 6);
+      else if (/^[월화수목금토일]+$/.test(w)) days.push(...[...w].map((c) => DAYS.indexOf(c)));
+      else break;
+    }
+    const what = words.slice(i).join(" ").slice(0, 30);
+    if (!days.length || !what) return `'${seg.trim()}'를 못 읽었어요. 예: 월 목 일반쓰레기, 화 재활용`;
+    for (const d of new Set(days)) (map[d] ??= []).push(what);
+  }
+  if (!Object.keys(map).length) return "요일을 못 찾았어요. 예: 월 목 일반쓰레기, 화 재활용";
+  await kvPut(env.DB, "trash_days", JSON.stringify(map));
+  return `배출 요일 저장\n${[1, 2, 3, 4, 5, 6, 0].filter((d) => map[d]?.length).map((d) => `- ${DAYS[d]}: ${map[d].join(", ")}`).join("\n")}\n아침 브리핑에 오늘·내일 배출을 넣을게요.`;
+}
+
+async function trashMap(env: Env): Promise<Record<number, string[]>> {
+  return JSON.parse((await kvGet(env.DB, "trash_days")) || "{}");
+}
+
+async function trashLine(env: Env): Promise<string | null> {
+  const t = await trashMap(env);
+  if (!Object.keys(t).length) return null;
+  const wd = new Date(Date.now() + 9 * 3600e3).getUTCDay();
+  const today = t[wd] ?? [];
+  const tmr = t[(wd + 1) % 7] ?? [];
+  if (!today.length && !tmr.length) return null;
+  return `- 배출: ${today.length ? `오늘 ${today.join(", ")}` : "오늘 없음"}${tmr.length ? ` · 내일 ${tmr.join(", ")}` : ""}`;
+}

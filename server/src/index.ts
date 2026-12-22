@@ -18,6 +18,10 @@ import { broadcast } from "./telegram";
 import { cleanup, kvPut } from "./store";
 import { laundryTick } from "./laundry";
 import { morningTick } from "./briefing";
+import { schedTick } from "./sched";
+import { awayTick } from "./away";
+import { airTick } from "./air";
+import { budgetTick } from "./budget";
 
 export default {
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -51,6 +55,10 @@ export default {
       if (env.ST_CLIENT_ID) {
         ctx.waitUntil(laundryTick(env).catch((e) => console.log(`세탁 확인 오류: ${e}`)));
         ctx.waitUntil(morningTick(env).catch((e) => console.log(`아침 브리핑 오류: ${e}`)));
+        ctx.waitUntil(schedTick(env).catch((e) => console.log(`예약 실행 오류: ${e}`)));
+        ctx.waitUntil(awayTick(env).catch((e) => console.log(`외출 점검 오류: ${e}`)));
+        ctx.waitUntil(airTick(env).catch((e) => console.log(`실내 공기 오류: ${e}`)));
+        ctx.waitUntil(budgetTick(env).catch((e) => console.log(`호출 한도 확인 오류: ${e}`)));
       }
       return;
     }

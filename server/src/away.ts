@@ -1,0 +1,109 @@
+// 외출 점검: SmartThings 폰 위치(presenceSensor)가 모두 '외출'이 되면 켜진 조명·에어컨·히터 등을 알리고 [모두 끄기] 버튼
+//   위치 조회 10분마다 (폰 2대면 월 약 8,600회). 말로 "켜진 거 있어?"라고 물어도 같은 점검
+import { type Env, now } from "./env";
+import { addEvent, kvGet, kvPut, kvTake } from "./store";
+import { broadcast, reply, type Button } from "./telegram";
+import { deviceList, stGet, stRun, type Dev, type StJob } from "./st";
+
+const POLL_SEC = 600;
+const COOLDOWN_SEC = 3600;
+// 꺼 버리면 안 되는 것 (세탁 중 기계, 냉장고, 네트워크·보안 장비, 도어락)
+const NEVER_NAME = /도어락|현관|우리집|lock|냉장|김치|정수|공유기|허브|카메라|cctv|와이파이|wifi|모뎀|가상/i;
+const NEVER_CAP = /^(lock|washerOperatingState|dryerOperatingState|refrigeration|custom\.steamClosetOperatingState|samsungce\.steamClosetAutoCycleLink)$/;
+// 외출 때 볼 것: 조명·냉난방·TV·전열 기구
+const WATCH_CAP = /^(switchLevel|colorTemperature|colorControl|airConditionerMode|tvChannel|audioVolume|thermostatHeatingSetpoint|airPurifierFanMode)$/;
+const WATCH_NAME = /등|조명|램프|라이트|light|에어컨|히터|매트|난로|tv|티비|선풍기|가습기|제습기|오븐|인덕션|다리미|고데기|보일러|온풍|전기/i;
+
+const phones = (items: Dev[]) => items.filter((d) => d.caps.includes("presenceSensor"));
+
+export async function awayTick(env: Env): Promise<void> {
+  const t = now();
+  if (Number((await kvGet(env.DB, "pres_next")) || 0) > t) return;
+  await kvPut(env.DB, "pres_next", String(t + POLL_SEC), 3 * POLL_SEC);
+  const l = await deviceList(env);
+  const ps = phones(l.items ?? []);
+  if (!ps.length) return;
+  const cur: Record<string, string> = {};
+  for (const p of ps) {
+    const r = await stGet(env, `/v1/devices/${p.id}/components/main/capabilities/presenceSensor/status`);
+    if (r.ok) cur[p.name] = String(r.json?.presence?.value ?? "");
+  }
+  if (!Object.keys(cur).length) return;
+  const prev: Record<string, string> = JSON.parse((await kvGet(env.DB, "presence")) || "{}");
+  await kvPut(env.DB, "presence", JSON.stringify(cur), 7 * 86400);
+  const allAway = (m: Record<string, string>) => Object.keys(m).length > 0 && Object.values(m).every((v) => v === "not present");
+  if (!allAway(cur) || !Object.keys(prev).length || allAway(prev)) return;
+  if (Number((await kvGet(env.DB, "away_last")) || 0) > t - COOLDOWN_SEC) return;
+  await kvPut(env.DB, "away_last", String(t), 2 * COOLDOWN_SEC);
+  const scan = await scanOn(env);
+  await addEvent(env.DB, "away_check", { on: scan.on?.map((d) => d.name) ?? null, err: scan.err ?? null, mode: scan.mode });
+  if (scan.err || !scan.on?.length) return; // 켜진 게 없으면 조용히
+  const { msg, buttons } = await offer(env, scan.on, "🚪 모두 외출했어요. 켜져 있는 것");
+  await broadcast(env, msg, buttons);
+}
+
+// 사용자가 물었을 때 (말로/명령) — 결과를 그 채팅에 버튼과 함께 보낸다
+export async function awayCheckNow(env: Env, chat: string | number): Promise<string> {
+  const scan = await scanOn(env);
+  if (scan.err) return `켜진 기기 점검 실패 — ${scan.err}`;
+  if (!scan.on?.length) return "켜져 있는 조명·냉난방·전열 기구 없음";
+  const { msg, buttons } = await offer(env, scan.on, "지금 켜져 있는 것");
+  await reply(env, chat, msg, buttons);
+  return `${msg}\n(모두 끄기 버튼을 사용자에게 보냄. 아직 끄지 않음)`;
+}
+
+async function offer(env: Env, on: Dev[], head: string): Promise<{ msg: string; buttons: Button[][] }> {
+  const nonce = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
+  await kvPut(env.DB, `aoff:${nonce}`, JSON.stringify(on.map((d) => ({ id: d.id, name: d.room ? `${d.name}(${d.room})` : d.name }))), 12 * 3600);
+  const msg = `${head} ${on.length}개\n${on.map((d) => `- ${d.room && !d.name.includes(d.room) ? `${d.room} ` : ""}${d.name}`).join("\n")}`;
+  return { msg, buttons: [[{ text: "모두 끄기", callback_data: `ao ${nonce}` }, { text: "그냥 둠", callback_data: `ax ${nonce}` }]] };
+}
+
+// 버튼: 모두 끄기
+export async function allOff(env: Env, nonce: string, cancel = false): Promise<string | null> {
+  const v = await kvTake(env.DB, `aoff:${nonce}`);
+  if (!v) return null;
+  if (cancel) return "그냥 둠";
+  const list: { id: string; name: string }[] = JSON.parse(v);
+  const outs: string[] = [];
+  let fail = 0;
+  for (const d of list) {
+    const job: StJob = { id: d.id, name: d.name, cap: "switch", cmd: "off", args: [] };
+    const r = await stRun(env, job);
+    if (r.includes("실패")) {
+      fail++;
+      outs.push(r);
+    }
+  }
+  await addEvent(env.DB, "away_off", { n: list.length, fail });
+  return `${list.length - fail}개 끔${fail ? ` (실패 ${fail}: ${outs.join(" / ")})` : ""}`;
+}
+
+// 켜진 기기 찾기. 먼저 목록 한 번에 상태까지 (includeStatus), 안 되면 기기마다 스위치 상태 조회 (최대 25개)
+async function scanOn(env: Env): Promise<{ on?: Dev[]; err?: string; mode: string }> {
+  const l = await deviceList(env);
+  if (!l.items) return { err: l.err, mode: "" };
+  const cand = l.items.filter(
+    (d) => d.caps.includes("switch") && !NEVER_NAME.test(d.name) && !d.caps.some((c) => NEVER_CAP.test(c)) && (d.caps.some((c) => WATCH_CAP.test(c)) || WATCH_NAME.test(d.name)),
+  );
+  if (!cand.length) return { on: [], mode: "none" };
+  const r = await stGet(env, "/v1/devices?includeStatus=true");
+  const sw = new Map<string, string>();
+  if (r.ok)
+    for (const it of r.json?.items ?? []) {
+      const main = it.components?.find((c: any) => c.id === "main");
+      const cap = main?.capabilities?.find((c: any) => c.id === "switch");
+      const v = cap?.status?.switch?.value ?? main?.status?.switch?.switch?.value;
+      if (typeof v === "string") sw.set(it.deviceId, v);
+    }
+  let mode = "bulk";
+  if (!cand.some((d) => sw.has(d.id))) {
+    mode = "each";
+    for (const d of cand.slice(0, 25)) {
+      const s = await stGet(env, `/v1/devices/${d.id}/components/main/capabilities/switch/status`);
+      if (s.ok) sw.set(d.id, String(s.json?.switch?.value ?? ""));
+    }
+  }
+  await kvPut(env.DB, "away_mode", mode, 30 * 86400);
+  return { on: cand.filter((d) => sw.get(d.id) === "on"), mode };
+}

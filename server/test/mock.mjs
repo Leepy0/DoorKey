@@ -2,6 +2,8 @@
 import http from "node:http";
 const sizes = {};
 let washer = "stop";
+let pres = "present";
+const sw = { d1: "on", d3: "off", d6: "on" };
 const log = [];
 http.createServer((req, res) => {
   let b = [];
@@ -19,10 +21,16 @@ http.createServer((req, res) => {
       res.writeHead(302, { Location: "http://127.0.0.1:9999/asr?t=" + encodeURIComponent(out) }); res.end(); return;
     }
     if (u.pathname === "/v1/devices") {
-      const mk = (id, label, caps, roomId = "r1") => ({ deviceId: id, label, locationId: "L1", roomId, components: [{ id: "main", capabilities: caps.map((c) => ({ id: c })) }] });
-      res.end(JSON.stringify({ items: [mk("d1", "복도등", ["switch"]), mk("d2", "도어락 스위치", ["switch"]), mk("d3", "로윤 히터", ["switch", "powerMeter"]), mk("d4", "커튼", ["windowShade"]), mk("d5", "커튼", ["windowShade"], "r2"), mk("d6", "거실 에어컨", ["switch", "airConditionerMode", "thermostatCoolingSetpoint"]), mk("w1", "세탁기", ["switch", "washerOperatingState"], "r2")] })); return;
+      const inc = u.searchParams.get("includeStatus") === "true";
+      const mk = (id, label, caps, roomId = "r1") => ({ deviceId: id, label, locationId: "L1", roomId, components: [{ id: "main", capabilities: caps.map((c) => (inc && c === "switch" && sw[id] ? { id: c, status: { switch: { value: sw[id] } } } : { id: c })) }] });
+      res.end(JSON.stringify({ items: [mk("p1", "평영 폰", ["presenceSensor", "occupancySensor"]), mk("p2", "와이프 폰", ["presenceSensor"]), mk("a1", "에어모니터", ["carbonDioxideMeasurement", "relativeHumidityMeasurement", "fineDustSensor", "temperatureMeasurement"]), mk("d1", "복도등", ["switch"]), mk("d2", "도어락 스위치", ["switch"]), mk("d3", "로윤 히터", ["switch", "powerMeter"]), mk("d4", "커튼", ["windowShade"]), mk("d5", "커튼", ["windowShade"], "r2"), mk("d6", "거실 에어컨", ["switch", "airConditionerMode", "thermostatCoolingSetpoint"]), mk("w1", "세탁기", ["switch", "washerOperatingState"], "r2")] })); return;
     }
     if (u.pathname === "/v1/locations/L1/rooms") { res.end(JSON.stringify({ items: [{ roomId: "r1", name: "거실" }, { roomId: "r2", name: "안방" }] })); return; }
+    if (u.pathname === "/setp") { pres = u.searchParams.get("v"); res.end("ok"); return; }
+    if (/^\/v1\/devices\/p\d\/components\/main\/capabilities\/presenceSensor\/status$/.test(u.pathname)) { res.end(JSON.stringify({ presence: { value: pres } })); return; }
+    if (u.pathname === "/v1/devices/a1/status") { res.end(JSON.stringify({ components: { main: { carbonDioxideMeasurement: { carbonDioxide: { value: 1650, unit: "ppm" } }, relativeHumidityMeasurement: { humidity: { value: 28 } }, fineDustSensor: { fineDustLevel: { value: 12 } }, temperatureMeasurement: { temperature: { value: 22.5 } } } } })); return; }
+    if (u.pathname === "/v1/scenes") { res.end(JSON.stringify({ items: [{ sceneId: "s1", sceneName: "취침" }, { sceneId: "s2", sceneName: "귀가 모드" }] })); return; }
+    if (/^\/v1\/scenes\/s\d\/execute$/.test(u.pathname)) { res.end(JSON.stringify({ status: "success" })); return; }
     if (u.pathname === "/setw") { washer = u.searchParams.get("m"); res.end("ok"); return; }
     if (u.pathname === "/v1/devices/w1/status") {
       const st = washer === "open" ? "stop" : washer === "wrinkle" ? "run" : washer;
@@ -38,6 +46,8 @@ http.createServer((req, res) => {
       const mk = (content, stop) => JSON.stringify({ id: "msg_1", type: "message", role: "assistant", model: j.model, content, stop_reason: stop, usage });
       if (Array.isArray(last.content) && last.content[0]?.type === "tool_result") { res.end(mk([{ type: "text", text: "도구 결과: " + String(last.content[0].content).slice(0, 80) }], "end_turn")); return; }
       const q = String(last.content).replace(/^\[[^\]]*\]\n/, "");
+      const tm = q.match(/^TOOL (\S+) (.*)$/);
+      if (tm) { res.end(mk([{ type: "tool_use", id: "tu_1", name: tm[1], input: JSON.parse(tm[2]) }], "tool_use")); return; }
       const bm = q.match(/^BULK (\S+) (\S+) (.+)$/);
       if (bm) { res.end(mk([{ type: "tool_use", id: "tu_1", name: "smartthings_command", input: { names: bm[3].split(","), capability: bm[1], command: bm[2] } }], "tool_use")); return; }
       const cm = q.match(/^CMD (\S+) (\S+) (\S+) ?(.*)$/);

@@ -26,6 +26,7 @@ export async function buildReport(db: D1Database, days: number): Promise<string>
   const from = to - days * 86400;
   const evs = await eventsSince(db, from, [
     "arrive", "label", "boot", "heap_reboot", "stale", "beacon_stale", "tag_reject", "stblock", "stcalls",
+    "laundry", "away_check", "away_off", "st_cmd", "air", "air_alert", "scene_run",
   ]);
   const by = (ev: string) => evs.filter((e) => e.ev === ev);
 
@@ -67,6 +68,13 @@ export async function buildReport(db: D1Database, days: number): Promise<string>
       if (lead != null) s += ` · 현관 도착보다 ${sec(Math.abs(lead))}초 ${lead >= 0 ? "일찍" : "늦게"}`;
       L.push(s);
     }
+    // 열림 시점 분포: 현관 도착(RSSI 최고점)보다 5초 넘게 일찍 / ±5초 / 5초 넘게 늦게
+    const leads = opened.map((e) => (typeof e.data.lockToPeak === "number" ? e.data.lockToPeak : e.data.openToPeak)).filter((v): v is number => typeof v === "number");
+    if (leads.length) {
+      const early = leads.filter((v) => v > 5000).length;
+      const late = leads.filter((v) => v < -5000).length;
+      L.push(`  열린 시점: 5초 넘게 일찍 ${early} · 제때 ${leads.length - early - late} · 5초 넘게 늦게 ${late}${early >= 3 && early > leads.length / 2 ? " → 엘리베이터 조기 열림 의심 (문 열기 지연 검토)" : ""}`);
+    }
     if (topHours.length) L.push(`- 많이 온 시간: ${topHours.map(([h, n]) => `${h}시 ${n}회`).join(", ")}`);
   }
   if (labels.size)
@@ -86,6 +94,19 @@ export async function buildReport(db: D1Database, days: number): Promise<string>
   // 펌웨어 1.0.18부터 calls에 전날 호출 수 (이전 버전은 값이 순번에 덮여 없음)
   const calls = by("stcalls").map((e) => Number(e.data.calls)).filter((n) => n > 0);
   if (calls.length) L.push(`- ESP SmartThings 호출 하루 평균 ${Math.round(calls.reduce((a, b) => a + b, 0) / calls.length).toLocaleString("en-US")}회 (${calls.length}일)`);
+  // 집 상태
+  const done = by("laundry").filter((e) => e.data.ev === "done");
+  if (done.length) {
+    const per = new Map<string, number>();
+    for (const e of done) per.set(e.data.name, (per.get(e.data.name) ?? 0) + 1);
+    L.push(`- 세탁 완료: ${[...per.entries()].map(([k, n]) => `${k} ${n}회`).join(", ")}`);
+  }
+  const aw = by("away_check").filter((e) => Array.isArray(e.data.on) && e.data.on.length);
+  if (aw.length) L.push(`- 외출 때 켜져 있던 날 ${aw.length}회 · 봇으로 끔 ${by("away_off").length}회`);
+  const sch = by("st_cmd").filter((e) => e.data.via === "sched").length;
+  if (sch) L.push(`- 예약 실행 ${sch}건`);
+  const co2 = by("air").map((e) => e.data.co2).filter((v): v is number => typeof v === "number");
+  if (co2.length) L.push(`- 실내 CO₂ 평균 ${Math.round(co2.reduce((a, b) => a + b, 0) / co2.length)}ppm · 최고 ${Math.round(Math.max(...co2))} · 공기 알림 ${by("air_alert").length}회`);
   if (failed.length) {
     L.push("열기 실패:");
     for (const e of failed.slice(-5)) L.push(`  ${kst(e.ts)} ${e.who ?? ""} HTTP ${e.data.unlock?.code ?? "응답 없음"}`);

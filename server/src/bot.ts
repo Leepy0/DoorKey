@@ -5,9 +5,14 @@ import { publishCmd, KIND_KO, lastCmdError } from "./ntfy";
 import { addEvent, kvGet, kvPut, kvTake } from "./store";
 import { buildEspStatus, buildReport, buildStatus } from "./report";
 import { askClaude, caps, dailyCost, monthlyCost } from "./claude";
-import { buildStDevices, describe, stCallsMonth, stRun, type StJob } from "./st";
+import { buildStDevices, describe, stRun, type StJob } from "./st";
 import { laundryOut } from "./laundry";
-import { buildBriefing, setHomeLocation } from "./briefing";
+import { buildBriefing, setHomeLocation, setTrashDays } from "./briefing";
+import { cancelSchedule, listSchedules } from "./sched";
+import { allOff, awayCheckNow } from "./away";
+import { prepareScene, runScene, type SceneJob } from "./scene";
+import { airReport } from "./air";
+import { fmtStUsage, stUsage } from "./budget";
 
 const HELP = [
   "DoorKey 집사 봇",
@@ -19,7 +24,12 @@ const HELP = [
   "/st SmartThings 기기 목록",
   "/brief 오늘 날씨·미세먼지·집 상태 (05~09시 드레스룸 조명이 처음 켜지면 자동)",
   "/home 동네 이름  브리핑 날씨용 집 위치 저장 (예: /home 서울 역삼동)",
-  "/usage 오늘·이번 달 자연어(Claude) 사용 금액, 봇 SmartThings 호출 수",
+  "/usage 오늘·이번 달 자연어(Claude) 사용 금액, SmartThings 호출 수 (ESP 포함, 70%·90%면 자동 알림)",
+  "/sched 예약 목록 (/sched del 번호 로 지우기). 예약은 말로: 30분 뒤 에어컨 꺼줘, 매일 23시 거실 불 꺼줘",
+  "/scene [이름] SmartThings 장면 목록 / 실행 (확인 버튼)",
+  "/away 지금 켜진 조명·냉난방 점검 + 모두 끄기 (모두 외출하면 자동)",
+  "/air [시간] 실내 공기 지금 값과 지난 추이 (기준 넘으면 자동 알림)",
+  "/trash 요일 종류 분리수거 요일 저장 (예: /trash 월 목 일반쓰레기, 화 재활용)",
   "명령 말고 그냥 말로 물어봐도 돼요 (예: 오늘 누가 들어왔어?, ESP 재부팅해 줘)",
   "매주 월요일 09:00에 지난주 귀가 리포트를 보냅니다.",
 ].join("\n");
@@ -113,12 +123,40 @@ async function onMessage(env: Env, m: any): Promise<void> {
     case "/home":
       await reply(env, chatId, await setHomeLocation(env, args.join(" ")));
       return;
+    case "/sched": {
+      if (/^(del|삭제|지움|rm)$/i.test(args[0] || "") && /^\d+$/.test(args[1] || "")) await reply(env, chatId, await cancelSchedule(env, +args[1]));
+      else await reply(env, chatId, await listSchedules(env));
+      return;
+    }
+    case "/scene": {
+      const q = args.join(" ").trim();
+      if (!q) {
+        await reply(env, chatId, await sceneList(env));
+        return;
+      }
+      const p = await prepareScene(env, q);
+      if (typeof p === "string") await reply(env, chatId, p);
+      else await askSceneConfirm(env, chatId, m.from?.id, p);
+      return;
+    }
+    case "/away": {
+      const r = await awayCheckNow(env, chatId); // 켜진 게 있으면 버튼과 함께 이미 보냄
+      if (!r.includes("버튼을 사용자에게 보냄")) await reply(env, chatId, r);
+      return;
+    }
+    case "/air":
+      await reply(env, chatId, await airReport(env, parseInt(args[0] || "24", 10) || 24));
+      return;
+    case "/trash":
+      await reply(env, chatId, await setTrashDays(env, args.join(" ")));
+      return;
     case "/st":
       await reply(env, chatId, await buildStDevices(env));
       return;
     case "/usage": {
       const c = caps(env);
-      await reply(env, chatId, `자연어(Claude) 사용\n- 오늘: $${(await dailyCost(env)).toFixed(4)} / 한도 $${c.day}\n- 이번 달: $${(await monthlyCost(env)).toFixed(4)} / 한도 $${c.month}\n\nSmartThings 호출 (봇)\n- 이번 달: ${await stCallsMonth(env)}회 (ESP 호출은 별도)`);
+      const u = fmtStUsage(await stUsage(env));
+      await reply(env, chatId, `자연어(Claude) 사용\n- 오늘: $${(await dailyCost(env)).toFixed(4)} / 한도 $${c.day}\n- 이번 달: $${(await monthlyCost(env)).toFixed(4)} / 한도 $${c.month}\n\n${u}`);
       return;
     }
     default: {
@@ -127,10 +165,38 @@ async function onMessage(env: Env, m: any): Promise<void> {
         return;
       }
       await tg(env, "sendChatAction", { chat_id: chatId, action: "typing" });
-      const ans = await askClaude(env, { chatId, askConfirm: (a) => askConfirm(env, chatId, m.from?.id, a), askStConfirm: (j) => askStConfirm(env, chatId, m.from?.id, j) }, t);
+      const ans = await askClaude(
+        env,
+        {
+          chatId,
+          askConfirm: (a) => askConfirm(env, chatId, m.from?.id, a),
+          askStConfirm: (j) => askStConfirm(env, chatId, m.from?.id, j),
+          askSceneConfirm: (j) => askSceneConfirm(env, chatId, m.from?.id, j),
+        },
+        t,
+      );
       await reply(env, chatId, ans);
     }
   }
+}
+
+async function askSceneConfirm(env: Env, chatId: string | number, fromId: unknown, job: SceneJob): Promise<void> {
+  const nonce = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
+  await kvPut(env.DB, `confirm:${nonce}`, JSON.stringify({ scene: job, by: fromId ?? null }), CONFIRM_TTL);
+  await reply(env, chatId, `장면 '${job.name}'을 실행할까요? (${CONFIRM_TTL}초 안에 눌러 주세요)`, [
+    [
+      { text: "실행", callback_data: `ok ${nonce}` },
+      { text: "취소", callback_data: `no ${nonce}` },
+    ],
+  ]);
+}
+
+async function sceneList(env: Env): Promise<string> {
+  const { stGet } = await import("./st");
+  const r = await stGet(env, "/v1/scenes");
+  if (!r.ok) return `장면 목록 실패 — ${r.err}`;
+  const items: any[] = r.json?.items ?? [];
+  return items.length ? `장면 ${items.length}개\n${items.map((x) => `- ${x.sceneName}`).join("\n")}\n실행: /scene 이름 또는 말로 "취침 장면 실행해"` : "SmartThings 앱에 만든 장면(수동 루틴)이 없어요";
 }
 
 async function askStConfirm(env: Env, chatId: string | number, fromId: unknown, job: StJob): Promise<void> {
@@ -167,7 +233,11 @@ async function onCallback(env: Env, q: any): Promise<void> {
   let answer = "";
   let note = "";
 
-  if (kind === "ld" && a) {
+  if ((kind === "ao" || kind === "ax") && a) {
+    const r = await allOff(env, a, kind === "ax");
+    answer = r ?? "만료됐거나 이미 처리됨";
+    note = r ? `→ ${r} (${who(q.from)})` : "";
+  } else if (kind === "ld" && a) {
     const ok = await laundryOut(env, a);
     answer = ok ? "알겠어요, 다시 알리지 않을게요" : "이미 처리됨";
     note = ok ? `→ 꺼냄 (${who(q.from)})` : "";
@@ -207,6 +277,11 @@ async function onCallback(env: Env, q: any): Promise<void> {
         await kvPut(env.DB, `confirm:${a}`, v, CONFIRM_TTL);
         await tg(env, "answerCallbackQuery", { callback_query_id: q.id, text: "요청한 사람만 누를 수 있어요" });
         return;
+      }
+      if (job.scene) {
+        const r = await runScene(env, job.scene as SceneJob);
+        answer = r.slice(0, 190);
+        note = `→ ${r}`;
       }
       if (job.st) {
         const r = await stRun(env, job.st as StJob);
@@ -253,7 +328,12 @@ export async function handleSetup(env: Env, url: URL): Promise<Response> {
       { command: "st", description: "SmartThings 기기 목록" },
       { command: "brief", description: "오늘 브리핑" },
       { command: "home", description: "집 위치(날씨 기준) 저장" },
-      { command: "usage", description: "이번 달 자연어 사용 금액" },
+      { command: "usage", description: "자연어 금액·SmartThings 호출 수" },
+      { command: "sched", description: "예약 목록" },
+      { command: "scene", description: "SmartThings 장면 실행" },
+      { command: "away", description: "켜진 기기 점검·모두 끄기" },
+      { command: "air", description: "실내 공기 지금·추이" },
+      { command: "trash", description: "분리수거 요일" },
       { command: "help", description: "도움말" },
     ],
   });
