@@ -141,7 +141,7 @@ async function onMessage(env: Env, m: any): Promise<void> {
     }
     case "/away": {
       const r = await awayCheckNow(env, chatId); // 켜진 게 있으면 버튼과 함께 이미 보냄
-      if (!r.includes("버튼을 사용자에게 보냄")) await reply(env, chatId, r);
+      if (!r.includes("사용자에게 보냄)")) await reply(env, chatId, r);
       return;
     }
     case "/air":

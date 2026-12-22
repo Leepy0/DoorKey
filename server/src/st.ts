@@ -277,7 +277,11 @@ export async function stPrepare(env: Env, name: string, cap: string, cmd: string
 
 export async function stRun(env: Env, job: StJob): Promise<string> {
   const r = await stGet(env, `/v1/devices/${job.id}/commands`, { commands: [{ component: "main", capability: job.cap, command: job.cmd, arguments: job.args }] });
-  return r.ok ? `${job.name} ${describe(job)} 보냄` : `${job.name} 명령 실패 — ${r.err}`;
+  if (!r.ok) return `${job.name} 명령 실패 — ${r.err}`;
+  // SmartThings는 오프라인 기기에도 명령을 '접수'만 하고 200을 준다 → 연결 상태를 확인
+  const h = await stGet(env, `/v1/devices/${job.id}/health`);
+  if (h.ok && h.json?.state === "OFFLINE") return `${job.name} 명령 실패 — 기기가 오프라인이라 전달 안 됨 (전원·와이파이 확인)`;
+  return `${job.name} ${describe(job)} 보냄`;
 }
 
 export function describe(j: StJob): string {

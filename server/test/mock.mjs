@@ -26,6 +26,12 @@ http.createServer((req, res) => {
       res.end(JSON.stringify({ items: [mk("p1", "평영 폰", ["presenceSensor", "occupancySensor"]), mk("p2", "와이프 폰", ["presenceSensor"]), mk("a1", "에어모니터", ["carbonDioxideMeasurement", "relativeHumidityMeasurement", "fineDustSensor", "temperatureMeasurement"]), mk("d1", "복도등", ["switch"]), mk("d2", "도어락 스위치", ["switch"]), mk("d3", "로윤 히터", ["switch", "powerMeter"]), mk("d4", "커튼", ["windowShade"]), mk("d5", "커튼", ["windowShade"], "r2"), mk("d6", "거실 에어컨", ["switch", "airConditionerMode", "thermostatCoolingSetpoint"]), mk("w1", "세탁기", ["switch", "washerOperatingState"], "r2")] })); return;
     }
     if (u.pathname === "/v1/locations/L1/rooms") { res.end(JSON.stringify({ items: [{ roomId: "r1", name: "거실" }, { roomId: "r2", name: "안방" }] })); return; }
+    const hm = u.pathname.match(/^\/v1\/devices\/(\w+)\/health$/);
+    if (hm) { res.end(JSON.stringify({ deviceId: hm[1], state: hm[1] === "d1" ? "OFFLINE" : "ONLINE" })); return; }
+    const cmdm = u.pathname.match(/^\/v1\/devices\/(\w+)\/commands$/);
+    if (cmdm) { const c = JSON.parse(body.toString()).commands[0]; if (cmdm[1] !== "d1" && c.capability === "switch") sw[cmdm[1]] = c.command; res.end(JSON.stringify({ results: [{ status: "ACCEPTED" }] })); return; }
+    const swm = u.pathname.match(/^\/v1\/devices\/(\w+)\/components\/main\/capabilities\/switch\/status$/);
+    if (swm) { res.end(JSON.stringify({ switch: { value: sw[swm[1]] ?? "off" } })); return; }
     if (u.pathname === "/setp") { pres = u.searchParams.get("v"); res.end("ok"); return; }
     if (/^\/v1\/devices\/p\d\/components\/main\/capabilities\/presenceSensor\/status$/.test(u.pathname)) { res.end(JSON.stringify({ presence: { value: pres } })); return; }
     if (u.pathname === "/v1/devices/a1/status") { res.end(JSON.stringify({ components: { main: { carbonDioxideMeasurement: { carbonDioxide: { value: 1650, unit: "ppm" } }, relativeHumidityMeasurement: { humidity: { value: 28 } }, fineDustSensor: { fineDustLevel: { value: 12 } }, temperatureMeasurement: { temperature: { value: 22.5 } } } } })); return; }

@@ -53,9 +53,9 @@ export async function awayTick(env: Env): Promise<void> {
   if (Number((await kvGet(env.DB, "away_last")) || 0) > t - COOLDOWN_SEC) return;
   await kvPut(env.DB, "away_last", String(t), 2 * COOLDOWN_SEC);
   const scan = await scanOn(env);
-  await addEvent(env.DB, "away_check", { on: scan.on?.map((d) => d.name) ?? null, err: scan.err ?? null, mode: scan.mode });
-  if (scan.err || !scan.on?.length) return; // 켜진 게 없으면 조용히
-  const { msg, buttons } = await offer(env, scan.on, "🚪 모두 외출했어요. 켜져 있는 것");
+  await addEvent(env.DB, "away_check", { on: scan.on?.map((d) => d.name) ?? null, offline: scan.offline?.map((d) => d.name) ?? null, err: scan.err ?? null, mode: scan.mode });
+  if (scan.err || (!scan.on?.length && !scan.offline?.length)) return; // 켜진 게 없으면 조용히
+  const { msg, buttons } = await offer(env, scan.on ?? [], "🚪 모두 외출했어요. 켜져 있는 것", scan.offline ?? []);
   await broadcast(env, msg, buttons);
 }
 
@@ -63,17 +63,22 @@ export async function awayTick(env: Env): Promise<void> {
 export async function awayCheckNow(env: Env, chat: string | number): Promise<string> {
   const scan = await scanOn(env);
   if (scan.err) return `켜진 기기 점검 실패 — ${scan.err}`;
-  if (!scan.on?.length) return "켜져 있는 조명·냉난방·전열 기구 없음";
-  const { msg, buttons } = await offer(env, scan.on, "지금 켜져 있는 것");
+  if (!scan.on?.length && !scan.offline?.length) return "켜져 있는 조명·냉난방·전열 기구 없음";
+  const { msg, buttons } = await offer(env, scan.on ?? [], "지금 켜져 있는 것", scan.offline ?? []);
   await reply(env, chat, msg, buttons);
-  return `${msg}\n(모두 끄기 버튼을 사용자에게 보냄. 아직 끄지 않음)`;
+  return `${msg}\n(${buttons.length ? "모두 끄기 버튼을 사용자에게 보냄. 아직 끄지 않음" : "목록을 사용자에게 보냄"})`;
 }
 
-async function offer(env: Env, on: Dev[], head: string): Promise<{ msg: string; buttons: Button[][] }> {
+async function offer(env: Env, on: Dev[], head: string, offline: Dev[] = []): Promise<{ msg: string; buttons: Button[][] }> {
+  const nm = (d: Dev) => `${d.room && !d.name.includes(d.room) ? `${d.room} ` : ""}${d.name}`;
+  const L: string[] = [];
+  if (on.length) L.push(`${head} ${on.length}개`, ...on.map((d) => `- ${nm(d)}`));
+  if (offline.length)
+    L.push(`${on.length ? "" : `${head} 없음\n`}오프라인 ${offline.length}개 (마지막 값이 '켜짐'이라 실제 상태 모름, 봇으로 못 끔 — 전원·와이파이 확인)`, ...offline.map((d) => `- ${nm(d)}`));
+  if (!on.length) return { msg: L.join("\n"), buttons: [] };
   const nonce = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
   await kvPut(env.DB, `aoff:${nonce}`, JSON.stringify(on.map((d) => ({ id: d.id, name: d.room ? `${d.name}(${d.room})` : d.name }))), 12 * 3600);
-  const msg = `${head} ${on.length}개\n${on.map((d) => `- ${d.room && !d.name.includes(d.room) ? `${d.room} ` : ""}${d.name}`).join("\n")}`;
-  return { msg, buttons: [[{ text: "모두 끄기", callback_data: `ao ${nonce}` }, { text: "그냥 둠", callback_data: `ax ${nonce}` }]] };
+  return { msg: L.join("\n"), buttons: [[{ text: "모두 끄기", callback_data: `ao ${nonce}` }, { text: "그냥 둠", callback_data: `ax ${nonce}` }]] };
 }
 
 // 버튼: 모두 끄기
@@ -82,36 +87,50 @@ export async function allOff(env: Env, nonce: string, cancel = false): Promise<s
   if (!v) return null;
   if (cancel) return "그냥 둠";
   const list: { id: string; name: string }[] = JSON.parse(v);
-  const outs: string[] = [];
-  let fail = 0;
+  const fails: string[] = [];
+  const sent: { id: string; name: string }[] = [];
   for (const d of list) {
     const job: StJob = { id: d.id, name: d.name, cap: "switch", cmd: "off", args: [] };
     const r = await stRun(env, job);
-    if (r.includes("실패")) {
-      fail++;
-      outs.push(r);
-    }
+    if (r.includes("실패")) fails.push(`${d.name}(명령 실패)`);
+    else sent.push(d);
   }
-  await addEvent(env.DB, "away_off", { n: list.length, fail });
-  return `${list.length - fail}개 끔${fail ? ` (실패 ${fail}: ${outs.join(" / ")})` : ""}`;
+  // SmartThings는 기기가 오프라인이어도 명령을 받아 줌 → 몇 초 뒤 실제로 꺼졌는지 다시 읽는다
+  await new Promise((res) => setTimeout(res, 5000));
+  let ok = 0;
+  for (const d of sent) {
+    const s = await stGet(env, `/v1/devices/${d.id}/components/main/capabilities/switch/status`);
+    const val = s.ok ? String(s.json?.switch?.value ?? "") : "";
+    if (val === "off") {
+      ok++;
+      continue;
+    }
+    const h = await stGet(env, `/v1/devices/${d.id}/health`);
+    fails.push(`${d.name}(${h.ok && h.json?.state === "OFFLINE" ? "오프라인이라 안 꺼짐" : val === "on" ? "아직 켜짐" : "확인 실패"})`);
+  }
+  await addEvent(env.DB, "away_off", { n: list.length, ok, fail: fails });
+  return `${ok}개 꺼짐 확인${fails.length ? ` · 안 꺼짐 ${fails.length}: ${fails.join(", ")}` : ""}`;
 }
 
 // 켜진 기기 찾기. 먼저 목록 한 번에 상태까지 (includeStatus), 안 되면 기기마다 스위치 상태 조회 (최대 25개)
-async function scanOn(env: Env): Promise<{ on?: Dev[]; err?: string; mode: string }> {
+async function scanOn(env: Env): Promise<{ on?: Dev[]; offline?: Dev[]; err?: string; mode: string }> {
   const l = await deviceList(env);
   if (!l.items) return { err: l.err, mode: "" };
   const cand = l.items.filter(
     (d) => d.caps.includes("switch") && !NEVER_NAME.test(d.name) && !d.caps.some((c) => NEVER_CAP.test(c)) && (d.caps.some((c) => WATCH_CAP.test(c)) || WATCH_NAME.test(d.name)),
   );
-  if (!cand.length) return { on: [], mode: "none" };
-  const r = await stGet(env, "/v1/devices?includeStatus=true");
+  if (!cand.length) return { on: [], offline: [], mode: "none" };
+  const r = await stGet(env, "/v1/devices?includeStatus=true&includeHealth=true");
   const sw = new Map<string, string>();
+  const health = new Map<string, string>();
   if (r.ok)
     for (const it of r.json?.items ?? []) {
       const main = it.components?.find((c: any) => c.id === "main");
       const cap = main?.capabilities?.find((c: any) => c.id === "switch");
       const v = cap?.status?.switch?.value ?? main?.status?.switch?.switch?.value;
       if (typeof v === "string") sw.set(it.deviceId, v);
+      const h = it.healthState?.state ?? it.health?.state;
+      if (typeof h === "string") health.set(it.deviceId, h);
     }
   let mode = "bulk";
   if (!cand.some((d) => sw.has(d.id))) {
@@ -121,8 +140,19 @@ async function scanOn(env: Env): Promise<{ on?: Dev[]; err?: string; mode: strin
       if (s.ok) sw.set(d.id, String(s.json?.switch?.value ?? ""));
     }
   }
+  // 켜짐으로 나온 기기는 연결 상태도 본다: 오프라인이면 SmartThings에 남은 마지막 값일 뿐이고 끌 수도 없음
+  const onList = cand.filter((d) => sw.get(d.id) === "on");
+  for (const d of onList.filter((d) => !health.has(d.id)).slice(0, 10)) {
+    const h = await stGet(env, `/v1/devices/${d.id}/health`);
+    if (h.ok && typeof h.json?.state === "string") health.set(d.id, h.json.state);
+  }
+  if (health.size) mode += "+health";
   await kvPut(env.DB, "away_mode", mode, 30 * 86400);
-  return { on: cand.filter((d) => sw.get(d.id) === "on"), mode };
+  return {
+    on: onList.filter((d) => health.get(d.id) !== "OFFLINE"),
+    offline: onList.filter((d) => health.get(d.id) === "OFFLINE"),
+    mode,
+  };
 }
 
 // 지금 모두 외출인가 (폰 위치 기준, 30분 안에 확인한 값만)
