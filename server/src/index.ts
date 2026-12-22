@@ -56,8 +56,13 @@ export default {
         ctx.waitUntil(laundryTick(env).catch((e) => console.log(`세탁 확인 오류: ${e}`)));
         ctx.waitUntil(morningTick(env).catch((e) => console.log(`아침 브리핑 오류: ${e}`)));
         ctx.waitUntil(schedTick(env).catch((e) => console.log(`예약 실행 오류: ${e}`)));
-        ctx.waitUntil(awayTick(env).catch((e) => console.log(`외출 점검 오류: ${e}`)));
-        ctx.waitUntil(airTick(env).catch((e) => console.log(`실내 공기 오류: ${e}`)));
+        // 공기 알림은 외출 여부를 보므로 폰 위치 확인 뒤에
+        ctx.waitUntil(
+          (async () => {
+            await awayTick(env).catch((e) => console.log(`외출 점검 오류: ${e}`));
+            await airTick(env).catch((e) => console.log(`실내 공기 오류: ${e}`));
+          })(),
+        );
         ctx.waitUntil(budgetTick(env).catch((e) => console.log(`호출 한도 확인 오류: ${e}`)));
       }
       return;

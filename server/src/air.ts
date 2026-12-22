@@ -4,6 +4,7 @@ import { type Env, kst, kstHour, now } from "./env";
 import { addEvent, eventsSince, kvGet, kvPut } from "./store";
 import { broadcast } from "./telegram";
 import { deviceList, stGet, type Dev } from "./st";
+import { everyoneAway } from "./away";
 
 const POLL_SEC = 600;
 const COOLDOWN_SEC = 3 * 3600;
@@ -60,7 +61,8 @@ export async function airTick(env: Env): Promise<void> {
   }
   // 알림
   const state: Record<string, number> = JSON.parse((await kvGet(env.DB, "air_alert")) || "{}"); // 규칙별 마지막 알림 시각 (0 = 해제됨)
-  const quiet = kstHour(t) >= 23 || kstHour(t) < 7;
+  // 밤(23~07시)이나 모두 외출 중엔 알리지 않음 → 귀가 뒤에도 나쁘면 그때 알림
+  const quiet = kstHour(t) >= 23 || kstHour(t) < 7 || (await everyoneAway(env));
   const msgs: string[] = [];
   RULES.forEach((rule, i) => {
     const v = a[rule.key];

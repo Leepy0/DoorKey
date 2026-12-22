@@ -39,10 +39,17 @@ export async function awayTick(env: Env): Promise<void> {
     if (v === "not present" && since && Date.now() - since > 30 * 86400e3) await kvPut(env.DB, `pres_skip:${p.id}`, v, 86400);
   }
   if (!Object.keys(cur).length) return;
-  const prev: Record<string, string> = JSON.parse((await kvGet(env.DB, "presence")) || "{}");
   await kvPut(env.DB, "presence", JSON.stringify(cur), 7 * 86400);
-  const allAway = (m: Record<string, string>) => Object.keys(m).length > 0 && Object.values(m).every((v) => v === "not present");
-  if (!allAway(cur) || !Object.keys(prev).length || allAway(prev)) return;
+  await kvPut(env.DB, "presence_ts", String(t), 7 * 86400);
+  const allAway = Object.values(cur).every((v) => v === "not present");
+  // away_state: home | checked (외출 점검을 이번 외출에 이미 함). 처음 보거나 집→외출이면 점검 1번
+  const st = await kvGet(env.DB, "away_state");
+  if (!allAway) {
+    if (st !== "home") await kvPut(env.DB, "away_state", "home", 30 * 86400);
+    return;
+  }
+  if (st === "checked") return;
+  await kvPut(env.DB, "away_state", "checked", 30 * 86400);
   if (Number((await kvGet(env.DB, "away_last")) || 0) > t - COOLDOWN_SEC) return;
   await kvPut(env.DB, "away_last", String(t), 2 * COOLDOWN_SEC);
   const scan = await scanOn(env);
@@ -116,4 +123,13 @@ async function scanOn(env: Env): Promise<{ on?: Dev[]; err?: string; mode: strin
   }
   await kvPut(env.DB, "away_mode", mode, 30 * 86400);
   return { on: cand.filter((d) => sw.get(d.id) === "on"), mode };
+}
+
+// 지금 모두 외출인가 (폰 위치 기준, 30분 안에 확인한 값만)
+export async function everyoneAway(env: Env): Promise<boolean> {
+  const ts = Number((await kvGet(env.DB, "presence_ts")) || 0);
+  const pr = await kvGet(env.DB, "presence");
+  if (!pr || now() - ts > 1800) return false;
+  const m: Record<string, string> = JSON.parse(pr);
+  return Object.keys(m).length > 0 && Object.values(m).every((v) => v === "not present");
 }

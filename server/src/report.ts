@@ -1,6 +1,6 @@
 // 귀가 기록 요약 (주간 리포트·/report). 숫자는 코드가 계산한다
 import { kst, kstHour, now } from "./env";
-import { eventsSince, lastEvents, type StoredEvent } from "./store";
+import { eventsSince, kvGet, lastEvents, type StoredEvent } from "./store";
 import { KIND_KO } from "./ntfy";
 
 const median = (a: number[]) => {
@@ -118,6 +118,16 @@ export async function buildReport(db: D1Database, days: number): Promise<string>
 export async function buildStatus(db: D1Database): Promise<string> {
   const evs = await lastEvents(db, ["arrive", "away", "boot", "arrive_rt"], 60);
   const L: string[] = [];
+  // 1) SmartThings 폰 위치 (봇이 10분마다 직접 확인 — 가장 최신). ESP 귀가 기록은 외출 중엔 업로드가 미뤄져 늦음
+  const pr = await kvGet(db, "presence");
+  const prTs = Number((await kvGet(db, "presence_ts")) || 0);
+  if (pr) {
+    const m: Record<string, string> = JSON.parse(pr);
+    const names = Object.keys(m);
+    const home = names.filter((n) => m[n] === "present");
+    L.push(`폰 위치 (SmartThings, ${prTs ? kst(prTs) : "?"} 확인): ${home.length ? `집 ${home.join(", ")}` : "모두 외출"}${home.length && home.length < names.length ? ` · 외출 ${names.filter((n) => m[n] !== "present").join(", ")}` : ""}`);
+    L.push("ESP 귀가 기록 (외출 기록은 귀가 뒤에 늦게 올라옴 — 지금 집에 있는지는 위 폰 위치를 따를 것):");
+  }
   const people = new Map<string, StoredEvent>();
   for (const e of evs) {
     if (!e.who) continue;
