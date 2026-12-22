@@ -25,8 +25,18 @@ export async function awayTick(env: Env): Promise<void> {
   if (!ps.length) return;
   const cur: Record<string, string> = {};
   for (const p of ps) {
+    // 30일 넘게 '외출'에서 안 바뀐 폰(안 쓰는 옛 폰 등)은 하루에 한 번만 다시 봄 (호출 아끼기)
+    const skip = await kvGet(env.DB, `pres_skip:${p.id}`);
+    if (skip) {
+      cur[p.name] = skip;
+      continue;
+    }
     const r = await stGet(env, `/v1/devices/${p.id}/components/main/capabilities/presenceSensor/status`);
-    if (r.ok) cur[p.name] = String(r.json?.presence?.value ?? "");
+    if (!r.ok) continue;
+    const v = String(r.json?.presence?.value ?? "");
+    cur[p.name] = v;
+    const since = Date.parse(r.json?.presence?.timestamp ?? "");
+    if (v === "not present" && since && Date.now() - since > 30 * 86400e3) await kvPut(env.DB, `pres_skip:${p.id}`, v, 86400);
   }
   if (!Object.keys(cur).length) return;
   const prev: Record<string, string> = JSON.parse((await kvGet(env.DB, "presence")) || "{}");
