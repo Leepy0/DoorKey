@@ -212,6 +212,9 @@ export async function buildStDeviceStatus(env: Env, name: string): Promise<strin
       }
     }
   }
+  // 상태가 긴 기기(에어컨 등)는 잘릴 수 있어서 자주 묻는 값(현재 온도·습도·전원·모드·설정 온도)을 앞으로
+  const KEY = /^(temperatureMeasurement|relativeHumidityMeasurement|switch\.|airConditionerMode|thermostatCoolingSetpoint|airConditionerFanMode|carbonDioxideMeasurement|fineDustSensor|dustSensor|switchLevel|colorTemperature|windowShade|battery)/;
+  out.sort((a, b) => Number(!KEY.test(a)) - Number(!KEY.test(b)));
   const sum = laundrySummary(r.json?.components?.main ?? {});
   return `${label(d)} 현재 상태 (지금 ${fmtKst(new Date().toISOString())})\n${sum ? sum + "\n[원자료]\n" : ""}${out.join("\n")}`.slice(0, 3800);
 }
