@@ -13,6 +13,7 @@ import { allOff, awayCheckNow } from "./away";
 import { prepareScene, runScene, type SceneJob } from "./scene";
 import { airReport } from "./air";
 import { buildLockTime } from "./locktime";
+import { buildLockInfo } from "./lockinfo";
 import { fmtStUsage, stUsage } from "./budget";
 
 // 텔레그램 '/' 메뉴. 명령을 추가하면 여기에도 꼭 넣을 것 (test/menu-check.mjs가 배포 전에 검사)
@@ -27,6 +28,7 @@ export const MENU: { command: string; description: string }[] = [
   { command: "st", description: "SmartThings 기기 목록" },
   { command: "report", description: "귀가 기록 요약 (/report 일수)" },
   { command: "locktime", description: "문 열림까지 걸린 시간" },
+  { command: "lockinfo", description: "도어락 연결 방식·규칙 (읽기만)" },
   { command: "esp", description: "ESP 명령 (status/check/update/reboot)" },
   { command: "trash", description: "분리수거 요일 보기·저장" },
   { command: "home", description: "집 위치(날씨 기준) 보기·저장" },
@@ -58,6 +60,7 @@ const HELP = [
   "/away 지금 켜진 조명·냉난방 점검 + 모두 끄기 (모두 외출하면 자동)",
   "/air [방] [시간] 방마다 공기·온습도 지금 값과 추이 (예: /air 아이방 48)",
   "/locktime 현관문 센서로 잰 문 열림 시간 (읽기만)",
+  "/lockinfo 도어락 기기 연결 방식(허브/클라우드)과 연결된 규칙 (읽기만)",
   "/trash 요일 종류 분리수거 요일 저장 (예: /trash 월 목 일반쓰레기, 화 재활용)",
   "현관문이 5분 넘게 열려 있거나, 모두 외출 중에 열리거나, 귀가 때 3분 동안 안 열리면 자동으로 알려요",
   "명령 말고 그냥 말로 물어봐도 돼요 (예: 오늘 누가 들어왔어?, ESP 재부팅해 줘)",
@@ -179,6 +182,9 @@ async function onMessage(env: Env, m: any): Promise<void> {
         const h = /^\d+$/.test(args[0] || "") ? +args[0] : 24;
         await reply(env, chatId, await airReport(env, h, args.filter((a) => !/^\d+$/.test(a)).join(" ")));
       }
+      return;
+    case "/lockinfo":
+      await reply(env, chatId, await buildLockInfo(env));
       return;
     case "/locktime":
       await reply(env, chatId, await buildLockTime(env));
