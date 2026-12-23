@@ -49,6 +49,23 @@ bool releaseTls() {
 static uint32_t nextRefreshMs = 15000;  // 부팅 15초 뒤 첫 갱신
 static uint32_t refreshBackoffMs = 60000;
 
+// SmartThings 호출에 쓰는 HTTPClient. 호출마다 새로 만들면 소멸자와 begin()이 연결을 끊어 매번 TLS를 새로 맺으므로 하나를 계속 쓴다
+// (net 태스크 전용)
+static HTTPClient* apiHttp = nullptr;
+static uint32_t apiUsedMs = 0;      // 이 연결로 마지막으로 응답을 받았거나 새로 연결한 시각
+static bool apiReused = false;      // 마지막 호출이 열려 있던 연결을 그대로 썼는가 (기록용)
+static const uint32_t API_IDLE_MAX_MS = 120000;     // 이보다 오래 쉰 연결은 조용히 끊겼을 수 있어 쓰지 않는다
+static const uint32_t API_WARM_REFRESH_MS = 110000; // 그 전에 미리 새로 연결
+static const uint16_t API_REUSE_TIMEOUT_MS = 5000;  // 쉬던 연결로 보낸 요청의 응답 대기. 넘으면 새 연결로 다시
+
+// 귀가 직전 신호를 받은 뒤 이 시간 동안 heartbeat·명령 확인 등 다른 연결을 미룬다 (문 열기가 그 뒤에서 기다리지 않게)
+static const uint32_t PREP_MS = 20000;
+static volatile uint32_t prepMs = 0;  // 0 = 없음
+static bool prepActive() {
+  uint32_t p = prepMs;
+  return p && millis() - p < PREP_MS;
+}
+
 static bool warmWas = false;
 static uint32_t warmSinceMs = 0, lastWarmTryMs = 0, warmLifeN = 0;
 static uint64_t warmLifeSum = 0;
@@ -260,11 +277,15 @@ uint32_t stBlockedSec() {
 static int apiRequest(const char* method, const String& path, const String& body, const char* ctype,
                       const String& auth, String& resp, bool retry = true) {
   uint32_t t0 = millis();
-  HTTPClient http;
+  HTTPClient& http = *apiHttp;
+  // 오래 쉰 연결은 버린다. 토큰 요청은 응답을 놓치고 다시 보내면 안 되므로 늘 새 연결로 보낸다
+  if (api->connected() && (path.startsWith("/oauth") || millis() - apiUsedMs > API_IDLE_MAX_MS)) api->stop();
+  bool reused = api->connected();
+  apiReused = reused;
   http.setReuse(true);
   http.setConnectTimeout(5000);
-  http.setTimeout(8000);
   if (!http.begin(*api, String("https://") + API_HOST + path)) return -100;
+  http.setTimeout(reused ? API_REUSE_TIMEOUT_MS : 8000);
   if (auth.length()) http.addHeader("Authorization", auth);
   if (ctype) http.addHeader("Content-Type", ctype);
   http.addHeader("Accept", "application/json");
@@ -272,6 +293,7 @@ static int apiRequest(const char* method, const String& path, const String& body
   int code = http.sendRequest(method, (uint8_t*)body.c_str(), body.length());
   if (code > 0) {
     resp = http.getString();
+    apiUsedMs = millis();
   } else {
     resp = HTTPClient::errorToString(code);
   }
@@ -279,9 +301,9 @@ static int apiRequest(const char* method, const String& path, const String& body
   if (code > 0) noteApiResult(path, code, resp);
   if (code > 0 && !tlsInsecureNow()) tlsVerified();
   if (code <= 0 && tlsFailRetryInsecure()) return apiRequest(method, path, body, ctype, auth, resp, false);
-  if (code <= 0 && retry && millis() - t0 < 3000) {
-    // 서버가 유휴 연결을 닫은 경우(바로 실패) → 새로 연결해서 한 번 더.
-    // 연결·응답 타임아웃으로 오래 걸린 실패는 다시 해도 같은 만큼 늦어지므로 하지 않는다
+  if (code <= 0 && (reused || (retry && millis() - t0 < 3000))) {
+    // 쉬던 연결이 끊겨 있던 경우 → 새로 연결해서 한 번 더 (새 연결이므로 되풀이되지 않는다).
+    // 새 연결에서 연결·응답 타임아웃으로 오래 걸린 실패는 다시 해도 같은 만큼 늦어지므로 하지 않는다
     api->stop();
     return apiRequest(method, path, body, ctype, auth, resp, false);
   }
@@ -621,6 +643,7 @@ static void doUnlock(const Job& j) {
       code = apiRequest("POST", path, body, "application/json", "Bearer " + t.access, resp, false);
     }
   }
+  bool reused = apiReused;
   uint32_t httpMs = millis() - t0;
   uint32_t totalMs = millis() - j.detectMs;
   bool ok = code >= 200 && code < 300;
@@ -632,7 +655,7 @@ static void doUnlock(const Job& j) {
   tr["code"] = code;
   tr["http"] = httpMs;
   tr["total"] = totalMs;
-  tr["warm"] = httpMs < 700;  // 대략: TLS 핸드셰이크를 건너뛰었는가
+  tr["warm"] = reused;  // 열려 있던 연결을 그대로 썼는가
   if (!ok) tr["resp"] = resp.substring(0, 200);
   LockPoll lp;
   if (ok && !stBlockedSec()) pollLock(c, t0, reqEpochMs, lp, tr["lock"].to<JsonArray>());
@@ -1139,9 +1162,14 @@ static void warmLoop() {
     hasToken = S.hasToken;
     broken = S.authBroken;
   }
-  bool want = Store::params().keepWarm && anyAway && hasToken && !broken;
-  if (!want || connected) return;
-  if (millis() - lastWarmTryMs < 30000) return;
+  bool prep = prepActive();
+  bool want = (prep || (Store::params().keepWarm && anyAway)) && hasToken && !broken;
+  if (!want) {
+    if (connected) api->stop();  // 모두 집이면 닫아 다른 연결이 쓸 메모리를 비운다
+    return;
+  }
+  if (connected && millis() - apiUsedMs < API_WARM_REFRESH_MS) return;
+  if (millis() - lastWarmTryMs < (prep ? 5000 : 30000)) return;
   lastWarmTryMs = millis();
 
   uint32_t t0 = millis();
@@ -1151,6 +1179,7 @@ static void warmLoop() {
   if (conn) {
     if (!tlsInsecureNow()) tlsVerified();
     warmSinceMs = millis();
+    apiUsedMs = warmSinceMs;
     warmWas = true;
     warmFailLogged = false;
     SLock l;
@@ -1204,6 +1233,8 @@ static void task(void*) {
     S.tlsPinned = Store::stTlsPinned();
   }
   api->setHandshakeTimeout(10);
+  apiHttp = new HTTPClient();
+  apiHttp->begin(*api, String("https://") + API_HOST + "/");  // 호스트를 먼저 기억시킨다: 처음 begin()은 호스트가 바뀐 것으로 보고 열린 연결을 끊는다
   {
     StTokens t = Store::getTokens();
     SLock l;
@@ -1239,12 +1270,13 @@ static void task(void*) {
       }
     }
     if (WiFi.isConnected()) {
-      refreshLoop();
+      bool prep = prepActive();
+      if (!prep) refreshLoop();
       warmLoop();
-      heartbeatLoop();
-      cmdLoop();
-      if (!anyAway) Ota::periodic();  // 외출 중엔 업데이트 확인을 미룬다 (귀가 순간 문 열기와 겹치지 않게)
-      if (!anyAway) Trace::uploadLoop();  // 귀가 기록 업로드도 같은 이유로 외출 중엔 미룬다
+      if (!prep) heartbeatLoop();
+      if (!prep) cmdLoop();
+      if (!anyAway && !prep) Ota::periodic();  // 외출 중엔 업데이트 확인을 미룬다 (귀가 순간 문 열기와 겹치지 않게)
+      if (!anyAway && !prep) Trace::uploadLoop();  // 귀가 기록 업로드도 같은 이유로 외출 중엔 미룬다
     }
     // 새벽 4시대, 모두 집에 있고 6시간 넘게 켜져 있으면 하루 한 번 재부팅 (조각난 내부 RAM 정리)
     if (!anyAway && millis() > 6UL * 3600 * 1000) {
@@ -1268,6 +1300,8 @@ static bool push(const Job& j, bool front = false) {
   if (r != pdTRUE) Log::printf("네트워크 큐 가득 참 — 요청 버림");
   return r == pdTRUE;
 }
+
+void prepareArrival() { prepMs = millis() | 1; }
 
 bool requestUnlock(const char* who, uint32_t detectMs, bool test) {
   Job j = {};

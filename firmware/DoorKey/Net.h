@@ -72,6 +72,7 @@ struct Pres {
 
 void begin();
 
+void prepareArrival();  // 곧 귀가할 것 같음: SmartThings 연결을 준비하고 다른 네트워크 작업을 잠깐 미룬다
 bool requestUnlock(const char* who, uint32_t detectMs, bool test);
 void requestCodeExchange(const String& code);
 void requestRefresh();

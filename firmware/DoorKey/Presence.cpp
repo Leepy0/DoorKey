@@ -18,6 +18,9 @@ static uint32_t delayDetMs[MAX_DEVICES];
 static uint32_t presNextMs[MAX_DEVICES];  // 다음 SmartThings 위치 조회 시각 (millis)
 static const uint32_t ST_WAIT_SEC = 300;      // 귀가 감지 후 SmartThings '집'을 기다리는 최대 시간
 static const uint32_t ST_WAIT_POLL_SEC = 10;  // 그동안 위치 조회 주기
+static const uint32_t ST_HOME_FRESH_MS = 60000;  // 감지 전 이 시간 안에 받은 '집'은 다시 묻지 않는다 (약한 신호 때 미리 조회)
+static const uint32_t PREP_GAP_MS = 45000;       // 귀가 준비를 다시 하기까지. ST_HOME_FRESH_MS보다 짧아야 미리 받은 '집'이 낡지 않는다
+static uint32_t prepAtMs[MAX_DEVICES];
 
 static const char* devName(int slot) { return Store::devices()[slot].name; }
 
@@ -523,10 +526,20 @@ static void openOrCooldown(int slot, Rt& r, const Ble::Det& d, const Params& P, 
     setSt(slot, St::Home, "귀가 %d dBm, 외출 %lu분%s → 문 열기", d.rssi, (unsigned long)(awaySec / 60), via);
 }
 
-// SmartThings 위치가 '집'이고, 그 값을 귀가 감지 무렵 이후에 받았는가
+// SmartThings 위치가 '집'이고, 그 값을 귀가 감지 직전이나 그 뒤에 받았는가
 static bool stHomeFresh(int slot, uint32_t sinceMs) {
   Net::Pres p = Net::pres(slot);
-  return p.val == 1 && p.okMs && (int32_t)(p.okMs - sinceMs) >= -15000;
+  return p.val == 1 && p.okMs && (int32_t)(p.okMs - sinceMs) >= -(int32_t)ST_HOME_FRESH_MS;
+}
+
+// 외출 중인 폰의 신호가 (귀가 기준보다 약하더라도) 잡히면 문 열기를 준비한다: SmartThings 연결을 열어 두고,
+// '집' 확인이 필요한 폰은 미리 조회한다. 여기서 문을 열지는 않는다 — 귀가 판정은 handleArrival이 그대로 한다
+static void prepArrival(int slot, const Params& P) {
+  uint32_t now = millis();
+  if (!P.autoEnabled || (prepAtMs[slot] && now - prepAtMs[slot] < PREP_GAP_MS)) return;
+  prepAtMs[slot] = now | 1;
+  Net::prepareArrival();
+  if (P.requireStHome && !Store::devices()[slot].hasBkey && hasPres(slot)) presNextMs[slot] = now;
 }
 
 static void handleArrival(int slot, Rt& r, const Ble::Det& d, const Params& P) {
@@ -661,6 +674,7 @@ void onDet(const Ble::Det& d) {
         setSt(slot, St::Home, "재부팅 직후 감지 (%d dBm) — 이미 집에 있던 것으로 보고 열지 않음", d.rssi);
         break;
       }
+      prepArrival(slot, P);
       handleArrival(slot, r, d, P);
       break;
     case St::Home: break;
@@ -804,6 +818,7 @@ static void resetRt(int slot) {
   delayOn[slot] = false;
   presNextMs[slot] = 0;
   restored[slot] = false;
+  prepAtMs[slot] = 0;
   Net::presReset(slot);
 }
 
