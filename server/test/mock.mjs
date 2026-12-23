@@ -5,6 +5,10 @@ let washer = "stop";
 let pres = "present";
 const sw = { d1: "on", d3: "off", d6: "on" };
 const AIR = { a1: { carbonDioxideMeasurement: { carbonDioxide: { value: 800 } }, relativeHumidityMeasurement: { humidity: { value: 76 } }, fineDustSensor: { fineDustLevel: { value: 12 } }, temperatureMeasurement: { temperature: { value: 22.5 } } }, h1: { relativeHumidityMeasurement: { humidity: { value: 66.8 } }, temperatureMeasurement: { temperature: { value: 23.9 } } } };
+// 현관문 센서: /setdoor?t=<epoch ms>,… 로 열린 시각 지정, ?slow=ms 로 응답 지연
+let opens = [];
+let slow = 0;
+let doorName = "현관문 센서";
 const log = [];
 http.createServer((req, res) => {
   let b = [];
@@ -24,8 +28,16 @@ http.createServer((req, res) => {
     if (u.pathname === "/v1/devices") {
       const inc = u.searchParams.get("includeStatus") === "true";
       const mk = (id, label, caps, roomId = "r1") => ({ deviceId: id, label, locationId: "L1", roomId, components: [{ id: "main", capabilities: caps.map((c) => (inc && c === "switch" && sw[id] ? { id: c, status: { switch: { value: sw[id] } } } : inc && AIR[id]?.[c] ? { id: c, status: AIR[id][c] } : { id: c })) }] });
-      res.end(JSON.stringify({ items: [mk("p1", "평영 폰", ["presenceSensor", "occupancySensor"]), mk("p2", "와이프 폰", ["presenceSensor"]), mk("a1", "에어모니터", ["carbonDioxideMeasurement", "relativeHumidityMeasurement", "fineDustSensor", "temperatureMeasurement"]), mk("h1", "온습도센서", ["relativeHumidityMeasurement", "temperatureMeasurement", "battery"], "r3"), mk("d1", "복도등", ["switch"]), mk("d2", "도어락 스위치", ["switch"]), mk("d3", "로윤 히터", ["switch", "powerMeter"]), mk("d4", "커튼", ["windowShade"]), mk("d5", "커튼", ["windowShade"], "r2"), mk("d6", "거실 에어컨", ["switch", "airConditionerMode", "thermostatCoolingSetpoint"]), mk("w1", "세탁기", ["switch", "washerOperatingState"], "r2")] })); return;
+      res.end(JSON.stringify({ items: [mk("p1", "평영 폰", ["presenceSensor", "occupancySensor"]), mk("p2", "와이프 폰", ["presenceSensor"]), mk("a1", "에어모니터", ["carbonDioxideMeasurement", "relativeHumidityMeasurement", "fineDustSensor", "temperatureMeasurement"]), mk("h1", "온습도센서", ["relativeHumidityMeasurement", "temperatureMeasurement", "battery"], "r3"), mk("d1", "복도등", ["switch"]), mk("d2", "도어락 스위치", ["switch"]), mk("d3", "로윤 히터", ["switch", "powerMeter"]), mk("d4", "커튼", ["windowShade"]), mk("d5", "커튼", ["windowShade"], "r2"), mk("d6", "거실 에어컨", ["switch", "airConditionerMode", "thermostatCoolingSetpoint"]), mk("f1", "냉장고", ["contactSensor", "refrigeration"]), mk("c1", doorName, ["contactSensor", "battery"]), mk("w1", "세탁기", ["switch", "washerOperatingState"], "r2")] })); return;
     }
+    if (u.pathname === "/setdoor") { opens = (u.searchParams.get("t") || "").split(",").filter(Boolean).map(Number); slow = +(u.searchParams.get("slow") || 0); doorName = u.searchParams.get("name") || doorName; res.end("ok"); return; }
+    if (u.pathname === "/v1/locations") { res.end(JSON.stringify({ items: [{ locationId: "L1" }] })); return; }
+    if (u.pathname === "/v1/history/devices") {
+      const id = u.searchParams.get("deviceId");
+      const items = id === "c1" ? opens.flatMap((t) => [{ epoch: t, capability: "contactSensor", attribute: "contact", value: "open" }, { epoch: t + 4000, capability: "contactSensor", attribute: "contact", value: "closed" }]) : id === "d2" && opens.length ? [{ epoch: opens[0] - 6200, capability: "switch", attribute: "switch", value: "on" }] : [];
+      setTimeout(() => res.end(JSON.stringify({ items })), slow); return;
+    }
+    if (u.pathname === "/v1/devices/c1/components/main/capabilities/contactSensor/status") { res.end(JSON.stringify({ contact: { value: "closed", timestamp: new Date((opens.at(-1) || 0) + 4000).toISOString() } })); return; }
     if (u.pathname === "/v1/locations/L1/rooms") { res.end(JSON.stringify({ items: [{ roomId: "r1", name: "거실" }, { roomId: "r2", name: "안방" }, { roomId: "r3", name: "아이방" }] })); return; }
     const hm = u.pathname.match(/^\/v1\/devices\/(\w+)\/health$/);
     if (hm) { res.end(JSON.stringify({ deviceId: hm[1], state: hm[1] === "d1" ? "OFFLINE" : "ONLINE" })); return; }

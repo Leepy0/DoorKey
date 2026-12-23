@@ -5,6 +5,10 @@ import { type Env, bearer, fixUrl, now, safeEqual, text } from "./env";
 import { broadcast, type Button } from "./telegram";
 import { addEvent, kvGet, kvPut } from "./store";
 import { isQuiet } from "./priority";
+import { doorForArrival, withDoor } from "./door";
+
+// ESP는 6초 안에 답이 없으면 실패로 본다 → 센서 조회는 이만큼만 기다리고 늦으면 센서 없이 보낸다
+const DOOR_WAIT_MS = 2500;
 
 function authorized(env: Env, req: Request, topic: string): boolean {
   if (!env.NTFY_PATH || !safeEqual(topic, env.NTFY_PATH)) return false;
@@ -47,7 +51,7 @@ export async function handleNtfyJson(env: Env, req: Request, ctx: ExecutionConte
     return text("bad json", 400);
   }
   if (!authorized(env, req, String(j.topic ?? ""))) return text("not found", 404);
-  const msg = String(j.message ?? "").slice(0, 2000);
+  let msg = String(j.message ?? "").slice(0, 2000);
   const title = String(j.title ?? "DoorKey");
   // 버튼: body "label <ep> <kind>" → callback_data "lb <ep> <kind>" (64바이트 제한, ep는 20자 미만)
   const row: Button[] = [];
@@ -58,15 +62,22 @@ export async function handleNtfyJson(env: Env, req: Request, ctx: ExecutionConte
     ep = m[1];
     row.push({ text: String(a.label ?? KIND_KO[m[2]] ?? m[2]).slice(0, 20), callback_data: `lb ${m[1]} ${m[2]}` });
   }
+  // opened = '일찍' 버튼이 있으면 열린 귀가. 현관문 센서로 실제 열린 시각을 붙인다
+  const opened = row.some((b) => b.callback_data?.endsWith(" early"));
+  if (ep && opened) {
+    const p = doorForArrival(env, ep, msg).catch((e) => (console.log(`문 센서 오류: ${e}`), null));
+    ctx.waitUntil(p); // 늦어도 기록은 남긴다
+    const a = await Promise.race([p, new Promise<null>((r) => setTimeout(() => r(null), DOOR_WAIT_MS))]);
+    if (a) msg = withDoor(msg, a);
+  }
   // 귀가 평가는 기록용이라 무음
   const sent = await broadcast(env, `${title}\n${msg}`, row.length ? [row] : undefined, true);
   const ok = sent.length > 0;
   // 여러 사람이 받았으면 한 사람이 누를 때 모두의 버튼을 지우려고 보낸 메시지를 기억한다
   if (ep && sent.length) ctx.waitUntil(kvPut(env.DB, `lbmsg:${ep}`, JSON.stringify(sent), 7 * 86400).catch(() => {}));
   if (!ok) await fallback(env, title, msg);
-  // 귀가 알림은 실시간 귀가 신호로도 쓴다 (세탁 알림 연동용). opened = '일찍' 버튼이 있으면 열린 귀가
+  // 귀가 알림은 실시간 귀가 신호로도 쓴다 (세탁 알림 연동용)
   if (ep) {
-    const opened = row.some((b) => b.callback_data?.endsWith(" early"));
     ctx.waitUntil(addEvent(env.DB, "arrive_rt", { ep, opened, msg }).catch(() => {}));
   }
   ctx.waitUntil(espSeen(env.DB, "귀가 알림").catch(() => {}));

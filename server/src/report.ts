@@ -26,7 +26,7 @@ export async function buildReport(db: D1Database, days: number): Promise<string>
   const from = to - days * 86400;
   const evs = await eventsSince(db, from, [
     "arrive", "label", "boot", "heap_reboot", "stale", "beacon_stale", "tag_reject", "stblock", "stcalls",
-    "laundry", "away_check", "away_off", "st_cmd", "air", "air_alert", "scene_run",
+    "laundry", "away_check", "away_off", "st_cmd", "air", "air_alert", "scene_run", "door",
   ]);
   const by = (ev: string) => evs.filter((e) => e.ev === ev);
 
@@ -44,6 +44,11 @@ export async function buildReport(db: D1Database, days: number): Promise<string>
     why.set(k, (why.get(k) ?? 0) + 1);
   }
   const resp = median(opened.map((e) => e.data.unlock?.respDt).filter((v): v is number => typeof v === "number" && v >= 0));
+  // 현관문 열림 센서 (감지 전에 손으로 연 것은 중앙값에서 뺌)
+  const door = by("door");
+  const doorMs = door.map((e) => e.data.openMs).filter((v): v is number => typeof v === "number" && v >= 0);
+  const doorMed = median(doorMs);
+  const doorNone = door.filter((e) => e.data.openMs === null).length;
   const labels = new Map<string, number>();
   for (const e of by("label")) labels.set(e.data.kind, (labels.get(e.data.kind) ?? 0) + 1);
   const hours = new Map<number, number>();
@@ -57,7 +62,9 @@ export async function buildReport(db: D1Database, days: number): Promise<string>
   } else {
     L.push(`- 귀가 ${arr.length}회 · 자동 열림 ${opened.length} · 열기 실패 ${failed.length} · 안 열어줌 ${notOpened.length}`);
     if (why.size) L.push(`  안 열어준 이유: ${[...why.entries()].map(([k, n]) => `${k} ${n}`).join(", ")}`);
-    if (resp != null) L.push(`- 감지→열림 중앙 ${sec(resp)}초`);
+    if (resp != null) L.push(`- 감지→열기 신호 중앙 ${sec(resp)}초`);
+    if (doorMed != null) L.push(`- 감지→현관문 열림 중앙 ${sec(doorMed)}초 (문 센서 ${doorMs.length}건)`);
+    if (doorNone) L.push(`- 열기 신호 뒤에도 문이 안 열린 귀가 ${doorNone}건`);
     if (topHours.length) L.push(`- 많이 온 시간: ${topHours.map(([h, n]) => `${h}시 ${n}회`).join(", ")}`);
   }
   if (labels.size)
