@@ -15,6 +15,33 @@ import { airReport } from "./air";
 import { buildLockTime } from "./locktime";
 import { fmtStUsage, stUsage } from "./budget";
 
+// 텔레그램 '/' 메뉴. 명령을 추가하면 여기에도 꼭 넣을 것 (test/menu-check.mjs가 배포 전에 검사)
+//   배포 뒤 첫 cron에서 바뀐 게 있으면 자동으로 다시 등록 (ensureMenu)
+export const MENU: { command: string; description: string }[] = [
+  { command: "brief", description: "오늘 브리핑 (날씨·미세먼지·집 상태)" },
+  { command: "status", description: "누가 집에 있는지" },
+  { command: "away", description: "켜진 기기 점검·모두 끄기" },
+  { command: "air", description: "방마다 공기·온습도 (예: /air 아이방)" },
+  { command: "sched", description: "예약 목록·지우기" },
+  { command: "scene", description: "SmartThings 장면 실행" },
+  { command: "st", description: "SmartThings 기기 목록" },
+  { command: "report", description: "귀가 기록 요약 (/report 일수)" },
+  { command: "locktime", description: "문 열림까지 걸린 시간" },
+  { command: "esp", description: "ESP 명령 (status/check/update/reboot)" },
+  { command: "trash", description: "분리수거 요일 보기·저장" },
+  { command: "home", description: "집 위치(날씨 기준) 보기·저장" },
+  { command: "usage", description: "자연어 금액·SmartThings 호출 수" },
+  { command: "whoami", description: "이 채팅 id" },
+  { command: "help", description: "도움말" },
+];
+
+export async function ensureMenu(env: Env): Promise<void> {
+  const sig = JSON.stringify(MENU);
+  if ((await kvGet(env.DB, "menu_sig")) === sig) return;
+  const r = await tg(env, "setMyCommands", { commands: MENU });
+  if (r.ok) await kvPut(env.DB, "menu_sig", sig);
+}
+
 const HELP = [
   "DoorKey 집사 봇",
   "/status 누가 집에 있는지, ESP 마지막 부팅",
@@ -328,23 +355,7 @@ export async function handleSetup(env: Env, url: URL): Promise<Response> {
     allowed_updates: ["message", "callback_query"],
     drop_pending_updates: true,
   });
-  const cmds = await tg(env, "setMyCommands", {
-    commands: [
-      { command: "status", description: "누가 집에 있는지" },
-      { command: "report", description: "귀가 기록 요약" },
-      { command: "esp", description: "ESP 명령 (status/check/update/reboot)" },
-      { command: "st", description: "SmartThings 기기 목록" },
-      { command: "brief", description: "오늘 브리핑" },
-      { command: "home", description: "집 위치(날씨 기준) 저장" },
-      { command: "usage", description: "자연어 금액·SmartThings 호출 수" },
-      { command: "sched", description: "예약 목록" },
-      { command: "scene", description: "SmartThings 장면 실행" },
-      { command: "away", description: "켜진 기기 점검·모두 끄기" },
-      { command: "air", description: "실내 공기 지금·추이" },
-      { command: "trash", description: "분리수거 요일" },
-      { command: "help", description: "도움말" },
-    ],
-  });
+  const cmds = await tg(env, "setMyCommands", { commands: MENU });
   const lines = [
     `webhook: ${hook.ok ? "등록됨" : "실패 " + (hook.description ?? "")}`,
     `명령 목록: ${cmds.ok ? "등록됨" : "실패"}`,

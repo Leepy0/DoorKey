@@ -36,7 +36,7 @@ jobs:
           cache-dependency-path: server/package-lock.json
       - run: npm ci
       - name: 타입 검사
-        run: npx tsc -p .
+        run: npx tsc -p . && node test/menu-check.mjs
       - name: 배포 (main 또는 수동 실행만)
         if: github.event_name != 'pull_request' && inputs.check_only != true
         run: |
