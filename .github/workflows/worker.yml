@@ -36,7 +36,7 @@ jobs:
           cache-dependency-path: server/package-lock.json
       - run: npm ci
       - name: 타입 검사
-        run: npx tsc -p . && node test/menu-check.mjs
+        run: npx tsc -p . && node test/menu-check.mjs && node test/doorwatch.mjs
       - name: 배포 (main 또는 수동 실행만)
         if: github.event_name != 'pull_request' && inputs.check_only != true
         run: |
@@ -68,4 +68,4 @@ jobs:
           echo "== 사용량 (봇 ST 호출·Claude 비용)"; q "SELECT k, v FROM kv WHERE k LIKE 'st_calls:%' OR k LIKE 'claude_cost:%'"
           echo "== 세탁 알림 상태"; q "SELECT k, v FROM kv WHERE k LIKE 'ldr:%' OR k LIKE 'ldr_door:%' OR k LIKE 'ldr_err:%' OR k LIKE 'ldr_caps:%' OR k='st_tokens_meta' OR k IN ('laundry_last','cron_last')"; q "SELECT datetime(ts,'unixepoch','+9 hours') kst, data FROM events WHERE ev IN ('laundry','laundry_trace') ORDER BY ts DESC LIMIT 15"
           echo "== ESP ST 호출 기록"; q "SELECT datetime(ts,'unixepoch','+9 hours') kst, data FROM events WHERE ev='stcalls' OR data LIKE '%calls%' ORDER BY ts DESC LIMIT 5"
-          echo "== 외출 점검·공기·예약"; q "SELECT k, v FROM kv WHERE k IN ('presence','away_mode','away_last','air_last','air_alert','budget_hr')"; q "SELECT id, datetime(next_ts,'unixepoch','+9 hours') next_kst, rpt, hm, label FROM sched ORDER BY next_ts" || true; q "SELECT datetime(ts,'unixepoch','+9 hours') kst, ev, data FROM events WHERE ev IN ('away_check','away_off','air_alert','scene_run','sched_add','budget_warn') ORDER BY ts DESC LIMIT 10"
+          echo "== 외출 점검·공기·예약"; q "SELECT k, v FROM kv WHERE k IN ('presence','away_mode','away_last','air_last','air_alert','budget_hr','door_st','door_cron_last')"; q "SELECT id, datetime(next_ts,'unixepoch','+9 hours') next_kst, rpt, hm, label FROM sched ORDER BY next_ts" || true; q "SELECT datetime(ts,'unixepoch','+9 hours') kst, ev, data FROM events WHERE ev IN ('away_check','away_off','air_alert','scene_run','sched_add','budget_warn','door_warn') ORDER BY ts DESC LIMIT 10"

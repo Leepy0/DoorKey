@@ -26,7 +26,7 @@ export async function buildReport(db: D1Database, days: number): Promise<string>
   const from = to - days * 86400;
   const evs = await eventsSince(db, from, [
     "arrive", "label", "boot", "heap_reboot", "stale", "beacon_stale", "tag_reject", "stblock", "stcalls",
-    "laundry", "away_check", "away_off", "st_cmd", "air", "air_alert", "scene_run", "door",
+    "laundry", "away_check", "away_off", "st_cmd", "air", "air_alert", "scene_run", "door", "door_warn",
   ]);
   const by = (ev: string) => evs.filter((e) => e.ev === ev);
 
@@ -93,6 +93,9 @@ export async function buildReport(db: D1Database, days: number): Promise<string>
   }
   const aw = by("away_check").filter((e) => Array.isArray(e.data.on) && e.data.on.length);
   if (aw.length) L.push(`- 외출 때 켜져 있던 날 ${aw.length}회 · 봇으로 끔 ${by("away_off").length}회`);
+  const dw = (k: string) => by("door_warn").filter((e) => e.data.kind === k).length;
+  const dws = [["문 열어 둠", dw("left_open")], ["빈집에 문 열림", dw("empty_home")], ["귀가 때 안 열림", dw("no_entry")]].filter(([, n]) => n);
+  if (dws.length) L.push(`- 현관문 알림: ${dws.map(([k, n]) => `${k} ${n}회`).join(" · ")}`);
   const sch = by("st_cmd").filter((e) => e.data.via === "sched").length;
   if (sch) L.push(`- 예약 실행 ${sch}건`);
   const co2 = by("air").map((e) => e.data.co2).filter((v): v is number => typeof v === "number");

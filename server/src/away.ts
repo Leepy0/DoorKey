@@ -16,32 +16,44 @@ const WATCH_NAME = /등|조명|램프|라이트|light|에어컨|히터|매트|�
 
 const phones = (items: Dev[]) => items.filter((d) => d.caps.includes("presenceSensor"));
 
-export async function awayTick(env: Env): Promise<void> {
-  const t = now();
-  if (Number((await kvGet(env.DB, "pres_next")) || 0) > t) return;
-  await kvPut(env.DB, "pres_next", String(t + POLL_SEC), 3 * POLL_SEC);
-  const l = await deviceList(env);
-  const ps = phones(l.items ?? []);
-  if (!ps.length) return;
-  const cur: Record<string, string> = {};
+// 폰마다 지금 위치. since = 그 값으로 바뀐 시각(ms, 모르면 0). 조회에 실패한 폰은 마지막으로 읽은 값
+export async function readPresence(env: Env): Promise<Record<string, { v: string; since: number }>> {
+  const ps = phones((await deviceList(env)).items ?? []);
+  const cur: Record<string, { v: string; since: number }> = {};
+  let read = 0;
   for (const p of ps) {
     // 30일 넘게 '외출'에서 안 바뀐 폰(안 쓰는 옛 폰 등)은 하루에 한 번만 다시 봄 (호출 아끼기)
     const skip = await kvGet(env.DB, `pres_skip:${p.id}`);
     if (skip) {
-      cur[p.name] = skip;
+      cur[p.name] = { v: skip, since: 0 };
+      read++;
       continue;
     }
     const r = await stGet(env, `/v1/devices/${p.id}/components/main/capabilities/presenceSensor/status`);
-    if (!r.ok) continue;
+    if (!r.ok) {
+      const old = JSON.parse((await kvGet(env.DB, "presence")) || "{}")[p.name];
+      cur[p.name] = { v: String(old ?? ""), since: 0 };
+      continue;
+    }
+    read++;
     const v = String(r.json?.presence?.value ?? "");
-    cur[p.name] = v;
-    const since = Date.parse(r.json?.presence?.timestamp ?? "");
+    const since = Date.parse(r.json?.presence?.timestamp ?? "") || 0;
+    cur[p.name] = { v, since };
     if (v === "not present" && since && Date.now() - since > 30 * 86400e3) await kvPut(env.DB, `pres_skip:${p.id}`, v, 86400);
   }
+  if (!read) return {};
+  await kvPut(env.DB, "presence", JSON.stringify(Object.fromEntries(Object.entries(cur).map(([k, x]) => [k, x.v]))), 7 * 86400);
+  await kvPut(env.DB, "presence_ts", String(now()), 7 * 86400);
+  return cur;
+}
+
+export async function awayTick(env: Env): Promise<void> {
+  const t = now();
+  if (Number((await kvGet(env.DB, "pres_next")) || 0) > t) return;
+  await kvPut(env.DB, "pres_next", String(t + POLL_SEC), 3 * POLL_SEC);
+  const cur = await readPresence(env);
   if (!Object.keys(cur).length) return;
-  await kvPut(env.DB, "presence", JSON.stringify(cur), 7 * 86400);
-  await kvPut(env.DB, "presence_ts", String(t), 7 * 86400);
-  const allAway = Object.values(cur).every((v) => v === "not present");
+  const allAway = Object.values(cur).every((x) => x.v === "not present");
   // away_state: home | checked (외출 점검을 이번 외출에 이미 함). 처음 보거나 집→외출이면 점검 1번
   const st = await kvGet(env.DB, "away_state");
   if (!allAway) {

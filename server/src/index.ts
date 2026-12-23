@@ -22,6 +22,7 @@ import { schedTick } from "./sched";
 import { awayTick } from "./away";
 import { airTick } from "./air";
 import { budgetTick } from "./budget";
+import { doorWatchTick } from "./doorwatch";
 
 export default {
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -49,7 +50,7 @@ export default {
   },
 
   async scheduled(ev: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    await kvPut(env.DB, "cron_last", JSON.stringify({ ts: Math.floor(Date.now() / 1000), cron: ev.cron }), 86400).catch(() => {});
+    await kvPut(env.DB, ev.cron === "*/1 * * * *" ? "door_cron_last" : "cron_last", JSON.stringify({ ts: Math.floor(Date.now() / 1000), cron: ev.cron }), 86400).catch(() => {});
     if (ev.cron === "* * * * *") {
       // 텔레그램 명령 메뉴가 코드와 다르면 다시 등록 (배포 뒤 1번)
       ctx.waitUntil(ensureMenu(env).catch((e) => console.log(`메뉴 등록 오류: ${e}`)));
@@ -67,6 +68,11 @@ export default {
         );
         ctx.waitUntil(budgetTick(env).catch((e) => console.log(`호출 한도 확인 오류: ${e}`)));
       }
+      return;
+    }
+    // 현관문 알림은 따로 실행 (무료 요금제는 실행 1번에 D1 조회 50번까지라 위 작업들과 나눔)
+    if (ev.cron === "*/1 * * * *") {
+      if (env.ST_CLIENT_ID) ctx.waitUntil(doorWatchTick(env).catch((e) => console.log(`현관문 확인 오류: ${e}`)));
       return;
     }
     if (ev.cron === "0 0 * * MON") {
