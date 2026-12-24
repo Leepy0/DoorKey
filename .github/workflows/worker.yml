@@ -55,17 +55,4 @@ jobs:
       - name: 설정된 비밀값 이름 (값은 안 보임)
         if: github.event_name != 'pull_request'
         run: npx wrangler secret list --format json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).map(x=>x.name).join(", ")||"없음"))'
-      - name: 저장된 기록 요약 (읽기만)
-        if: github.event_name != 'pull_request'
-        run: |
-          id=$(npx wrangler d1 list --json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const d=JSON.parse(s).find(x=>x.name==="doorkey-bot");process.stdout.write(d?d.uuid:"")})')
-          [ -n "$id" ] || { echo "D1 없음"; exit 0; }
-          sed -i "s/__D1_ID__/$id/" wrangler.toml
-          q() { npx wrangler d1 execute doorkey-bot --remote --json --command "$1" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{for(const r of JSON.parse(s)[0].results)console.log(JSON.stringify(r))})'; }
-          echo "== 이벤트 종류별 개수·최근 시각"; q "SELECT ev, COUNT(*) n, datetime(MAX(ts),'unixepoch','+9 hours') last_kst FROM events GROUP BY ev ORDER BY n DESC"
-          echo "== 날짜별 받은 바이트 (Apps Script 없을 때만)"; q "SELECT day, size FROM trace_off ORDER BY day DESC LIMIT 5"
-          echo "== ESP 마지막 소식"; q "SELECT k, v FROM kv WHERE k IN ('esp_seen','esp_status','trace_last')"
-          echo "== 사용량 (봇 ST 호출·Claude 비용)"; q "SELECT k, v FROM kv WHERE k LIKE 'st_calls:%' OR k LIKE 'claude_cost:%'"
-          echo "== 세탁 알림 상태"; q "SELECT k, v FROM kv WHERE k LIKE 'ldr:%' OR k LIKE 'ldr_door:%' OR k LIKE 'ldr_err:%' OR k LIKE 'ldr_caps:%' OR k='st_tokens_meta' OR k IN ('laundry_last','cron_last')"; q "SELECT datetime(ts,'unixepoch','+9 hours') kst, data FROM events WHERE ev IN ('laundry','laundry_trace') ORDER BY ts DESC LIMIT 15"
-          echo "== ESP ST 호출 기록"; q "SELECT datetime(ts,'unixepoch','+9 hours') kst, data FROM events WHERE ev='stcalls' OR data LIKE '%calls%' ORDER BY ts DESC LIMIT 5"
-          echo "== 외출 점검·공기·예약"; q "SELECT k, v FROM kv WHERE k IN ('presence','away_mode','away_last','air_last','air_alert','budget_hr','door_st','door_cron_last')"; q "SELECT id, datetime(next_ts,'unixepoch','+9 hours') next_kst, rpt, hm, label FROM sched ORDER BY next_ts" || true; q "SELECT datetime(ts,'unixepoch','+9 hours') kst, ev, data FROM events WHERE ev IN ('away_check','away_off','air_alert','scene_run','sched_add','budget_warn','door_warn') ORDER BY ts DESC LIMIT 10"
+      # 공개 레포라 이 로그는 누구나 볼 수 있다. D1 기록(재실·문·가전·귀가 시각)은 여기에 출력하지 않고 텔레그램 봇 명령으로만 본다
