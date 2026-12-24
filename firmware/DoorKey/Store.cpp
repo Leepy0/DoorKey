@@ -410,7 +410,7 @@ void exportJson(JsonDocument& doc) {
 bool importJson(JsonDocument& doc, String& err) {
   JsonObjectConst root = doc.as<JsonObjectConst>();
   if (!root["params"].is<JsonObjectConst>() || !root["devices"].is<JsonArrayConst>()) {
-    err = "형식이 맞지 않습니다";
+    err = "백업 파일 형식 오류";
     return false;
   }
   Params backup = P;

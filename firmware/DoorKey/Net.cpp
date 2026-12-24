@@ -418,7 +418,7 @@ static void doExchange(const char* input) {
   if (amp >= 0) code = code.substring(0, amp);
   code.trim();
   if (code.isEmpty()) {
-    setError("인증 코드가 비어 있습니다");
+    setError("인증 코드 없음");
     return;
   }
   StConf c = Store::getSt();

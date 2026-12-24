@@ -302,7 +302,7 @@ bool startEnroll(const char* name, String& err) {
     startScan();
     return false;
   }
-  setEnrollMsg(EnrollState::Waiting, "폰 블루투스 설정에서 '" BLE_ENROLL_NAME "' 을 눌러 페어링하세요");
+  setEnrollMsg(EnrollState::Waiting, "폰 블루투스 설정에서 '" BLE_ENROLL_NAME "' 선택 후 페어링");
   Log::printf("등록 모드 시작: %s", info.name);
   return true;
 }
@@ -332,11 +332,11 @@ static void enrollLoop() {
 
   if (cbConnected && info.st == EnrollState::Waiting) {
     cbConnected = false;
-    setEnrollMsg(EnrollState::Connected, "연결됨 — 페어링 진행 중 (폰에서 확인을 누르세요)");
+    setEnrollMsg(EnrollState::Connected, "연결됨 — 페어링 진행 중 (폰에서 확인 누르기)");
   }
   if (cbDisconnected && info.st == EnrollState::Connected && !cbAuthDone) {
     cbDisconnected = false;
-    setEnrollMsg(EnrollState::Waiting, "연결이 끊겼습니다. 다시 시도하세요");
+    setEnrollMsg(EnrollState::Waiting, "연결 끊김 — 다시 시도");
     NimBLEDevice::getAdvertising()->start();
   }
   if (cbAuthFail) {
@@ -375,7 +375,7 @@ static void enrollLoop() {
         char hex[33];
         Irk::toHex(irkBE, hex);
         char m[160];
-        snprintf(m, sizeof(m), "등록 완료 (기기 주소 %s). 폰 블루투스 목록에서 DoorKey를 삭제해도 됩니다", idStr);
+        snprintf(m, sizeof(m), "등록 완료 (폰 주소 %s) — 폰 블루투스 목록의 DoorKey는 삭제 가능", idStr);
         setEnrollMsg(EnrollState::Done, m);
         Log::printf("등록 완료: %s (슬롯 %d, 기기 주소 %s, IRK %.8s…)", info.name, slot, idStr, hex);
       }
@@ -385,7 +385,7 @@ static void enrollLoop() {
     if (now - authMs > 4000) {
       cbAuthDone = false;
       authMs = 0;
-      setEnrollMsg(EnrollState::Failed, "IRK를 받지 못했습니다 (폰이 신원 키를 주지 않음)");
+      setEnrollMsg(EnrollState::Failed, "등록 실패 — 폰이 신원 키(IRK)를 주지 않음");
       Log::printf("등록 실패: IRK 없음 (rc=%d)", rc);
       stopEnrollRadio();
       return;

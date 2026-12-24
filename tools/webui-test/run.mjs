@@ -37,7 +37,7 @@ const T = {
           small: [...document.querySelectorAll("button,a.b,summary,select,input:not([type=checkbox])")].filter((e) => e.offsetParent && e.getBoundingClientRect().height < 47.5).map((e) => e.outerHTML.slice(0, 60)),
         }));
         ok(r.over <= 0, `${t} ${w}: 가로 넘침 ${r.over}`);
-        ok(!/undefined|NaN|\[object|불러오는 중/.test(r.txt), `${t} ${w}: 이상한 글자 ${r.txt.match(/.{0,20}(undefined|NaN|\[object|불러오는 중).{0,20}/)?.[0]}`);
+        ok(!/undefined|NaN|\[object|불러오는 중|니다|세요/.test(r.txt), `${t} ${w}: 이상한 글자 ${r.txt.match(/.{0,20}(undefined|NaN|\[object|불러오는 중|니다|세요).{0,20}/)?.[0]}`);
         ok(!r.noName.length, `${t}: 이름 없는 입력칸 ${r.noName}`);
         ok(!r.small.length, `${t} ${w}: 48px보다 작은 버튼 ${r.small}`);
       }
@@ -84,7 +84,7 @@ const T = {
   async "스위치: 바로 저장하고 실패하면 되돌린다"() {
     const p = await open();
     await p.click("label:has(#autoSw)"); await p.waitForTimeout(150);
-    ok(last("/api/params")?.autoEnabled === false, "자동 열기 끄기"); ok((await p.innerText("#banners")).includes("자동 열기가 꺼져"), "꺼짐 배너");
+    ok(last("/api/params")?.autoEnabled === false, "자동 열기 끄기"); ok((await p.innerText("#banners")).includes("자동 열기 꺼짐"), "꺼짐 배너");
     ctx.s.fail["/api/params"] = "시험 실패"; await p.click("label:has(#autoSw)"); await p.waitForTimeout(150); ok(!(await p.isChecked("#autoSw")), "실패했는데 켜짐");
     delete ctx.s.fail["/api/params"]; await p.click("nav [data-k=sys]"); await p.click("label:has(#autoUpdate)"); await p.waitForTimeout(150); ok(last("/api/params")?.autoUpdate === true, "자동 설치");
     await p.click("nav [data-k=conn]"); await p.click("label:has(#labelAsk)"); await p.waitForTimeout(150); ok(last("/api/params")?.labelAsk === false, "평가 묻기");
@@ -126,22 +126,22 @@ const T = {
   },
   async "폰 없음 / 처음 설치(인증 전, 설정용 Wi-Fi)"() {
     const p = await open({ st: (s) => { const t = s.status; t.devices = []; t.ap = true; t.rssi = 0; t.st.hasToken = false; t.st.cmd.code = 0; t.ble.app.slot = -1; } });
-    ok((await p.innerText("#devCards")).includes("등록된 폰이 없습니다"), "빈 상태"); if (shots) await p.screenshot({ path: `${shots}/empty.png`, fullPage: true });
+    ok((await p.innerText("#devCards")).includes("등록된 폰 없음"), "빈 상태"); if (shots) await p.screenshot({ path: `${shots}/empty.png`, fullPage: true });
     await p.click("text=폰 등록하기"); ok(await p.isVisible("#enName"), "등록으로 이동"); for (const t of TABS) await p.click(`nav [data-k=${t}]`); ok(!p.errs.length, p.errs + ""); await p.context().close();
   },
   async "폰 상태별 문구"() {
-    for (const [o, re] of [[{ st: "unseen", chk: "ble", presId: "", pres: undefined }, /집 안에 있는 것으로/], [{ st: "unseen", chk: "waiting" }, /아직 '집'/], [{ st: "unseen", chk: "partial" }, /한 번 더/], [{ st: "home", stWait: true }, /집'이 되면 엽니다/], [{ st: "away" }, /돌아오면 문을 엽니다/], [{ st: "away", _st: { broken: true } }, /지금은 문을 열 수 없습니다/], [{ st: "away", _st: { calls: { block: 600, blockCode: 402, blockMsg: "x" } } }, /안 열릴 수 있습니다/], [{ st: "unknown", seenAgo: -1 }, /아직 확인하지/], [{ enabled: false }, /문을 열지 않습니다/]]) {
+    for (const [o, re] of [[{ st: "unseen", chk: "ble", presId: "", pres: undefined }, /집 안으로 판단/], [{ st: "unseen", chk: "waiting" }, /아직 '집'/], [{ st: "unseen", chk: "partial" }, /1회 더/], [{ st: "home", stWait: true }, /'집' 확인 후 열기/], [{ st: "away" }, /귀가 시 문 열기/], [{ st: "away", _st: { broken: true } }, /문 열기 불가/], [{ st: "away", _st: { calls: { block: 600, blockCode: 402, blockMsg: "x" } } }, /안 열릴 수 있음/], [{ st: "unknown", seenAgo: -1 }, /아직 확인 안 됨/], [{ enabled: false }, /문 열기 꺼짐/]]) {
       const p = await open({ st: (s) => (Object.assign(s.status.devices[0], o), Object.assign(s.status.st, o._st)) }), t = await p.innerText("#dc0"); ok(re.test(t), JSON.stringify(o) + " → " + t); ok(!p.errs.length, p.errs + ""); await p.context().close();
     }
   },
   async "연결 끊김: 알리고 흐리게, 돌아오면 풀린다 (재부팅으로 로그 번호가 줄어도)"() {
-    const p = await open({ hash: "#sys" }); ctx.s.down = true; await p.waitForSelector("body.stale", { timeout: 12000 }); ok((await p.textContent("#health")) === "⚠ 연결 끊김", "표시"); ok(/화면은 \d+\/\d+ \d+:\d+ 상태/.test(await p.textContent("#staleBar")), "마지막 갱신 시각");
+    const p = await open({ hash: "#sys" }); ctx.s.down = true; await p.waitForSelector("body.stale", { timeout: 12000 }); ok((await p.textContent("#health")) === "⚠ 연결 끊김", "표시"); ok(/\d+\/\d+ \d+:\d+ 상태 표시 중/.test(await p.textContent("#staleBar")), "마지막 갱신 시각");
     if (shots) await p.screenshot({ path: `${shots}/stale.png` });
     ctx.s.down = false; ctx.s.status.logId = 1; ctx.s.log = [{ id: 1, t: "부팅", m: "다시 켜짐" }]; await p.waitForSelector("body:not(.stale)", { timeout: 9000 }); await p.waitForTimeout(300);
     ok((await p.textContent("#log")).includes("다시 켜짐"), "재부팅 뒤 로그"); await p.context().close();
   },
   async "설정 읽기 실패 → 다시 시도"() {
-    const p = await open({ hash: "#rule", st: (s) => (s.fail["/api/config"] = "시험") }); ok((await p.innerText("#pForm")).includes("읽지 못했습니다"), "오류 상태"); ctx.s.fail = {}; await p.click("text=다시 시도"); await p.waitForSelector("#p_arriveRssi"); await p.context().close();
+    const p = await open({ hash: "#rule", st: (s) => (s.fail["/api/config"] = "시험") }); ok((await p.innerText("#pForm")).includes("읽기 실패"), "오류 상태"); ctx.s.fail = {}; await p.click("text=다시 시도"); await p.waitForSelector("#p_arriveRssi"); await p.context().close();
   },
   async "테마: 고른 값이 새로고침 뒤에도 남고, 뒤로 가기로 탭이 돌아간다"() {
     const p = await open(); await p.click("nav [data-k=sys]"); await p.selectOption("#theme", "dark"); await p.reload(); ok((await p.evaluate(() => document.documentElement.dataset.theme)) === "dark", "테마"); ok(await p.isVisible("#t-sys"), "주소의 탭");

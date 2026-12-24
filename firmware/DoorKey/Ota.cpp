@@ -137,11 +137,11 @@ void check() {
   setSt(St::Checking);
   String man, sig;
   int c1 = httpGet(OTA_MANIFEST_URL, man, 2048);
-  if (c1 == 404) return fail("릴리스가 아직 없습니다");
+  if (c1 == 404) return fail("릴리스 없음");
   if (c1 != 200) return fail("업데이트 정보 받기 실패 (HTTP %d)", c1);
   int c2 = httpGet(OTA_SIG_URL, sig, 512);
   if (c2 != 200) return fail("서명 받기 실패 (HTTP %d)", c2);
-  if (!verifySig(man, sig)) return fail("서명이 맞지 않아 무시했습니다");
+  if (!verifySig(man, sig)) return fail("서명 불일치 — 무시");
 
   JsonDocument d;
   if (deserializeJson(d, man)) return fail("업데이트 정보 형식 오류");
@@ -185,7 +185,7 @@ void periodic() {
 // ---------------------------------------------------------------- 설치
 
 void install() {
-  if (info().st != St::Available || manBin.isEmpty()) return fail("설치할 새 버전이 없습니다. 먼저 확인하세요");
+  if (info().st != St::Available || manBin.isEmpty()) return fail("설치할 새 버전 없음 — 먼저 확인 필요");
   Log::printf("업데이트 %s 다운로드 시작", manVersion.c_str());
   portENTER_CRITICAL(&mux);
   I.st = St::Downloading;
@@ -210,7 +210,7 @@ void install() {
   int len = h.getSize();
   if (len > 0 && (uint32_t)len != manSize) {
     h.end();
-    return fail("파일 크기가 다릅니다 (%d / %lu)", len, (unsigned long)manSize);
+    return fail("파일 크기 불일치 (%d / %lu)", len, (unsigned long)manSize);
   }
   if (!Update.begin(manSize)) {
     h.end();
@@ -249,7 +249,7 @@ void install() {
     } else {
       if (millis() - lastData > 15000) {
         ok = false;
-        fail("다운로드가 멈췄습니다 (%lu/%lu)", (unsigned long)got, (unsigned long)manSize);
+        fail("다운로드 멈춤 (%lu/%lu)", (unsigned long)got, (unsigned long)manSize);
         break;
       }
       delay(5);
@@ -269,7 +269,7 @@ void install() {
   for (int i = 0; i < 32; i++) sprintf(hex + i * 2, "%02x", hash[i]);
   if (manSha != hex) {
     Update.abort();
-    return fail("파일 해시가 서명된 값과 다릅니다 — 설치 안 함");
+    return fail("파일 해시 불일치 — 설치 안 함");
   }
   if (!Update.end(true)) return fail("설치 실패: %s", Update.errorString());
 

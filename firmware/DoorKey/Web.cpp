@@ -36,7 +36,7 @@ static bool csrfOk() { return server.method() == HTTP_GET || server.hasHeader(CS
 
 static bool auth() {
   if (!csrfOk()) {
-    server.send(403, "application/json", "{\"ok\":false,\"err\":\"웹 UI를 새로고침하세요 (요청 헤더 없음)\"}");
+    server.send(403, "application/json", "{\"ok\":false,\"err\":\"새로고침 필요 (요청 헤더 없음)\"}");
     return false;
   }
   if (server.authenticate(ADMIN_USER, adminPass.c_str())) return true;
@@ -336,7 +336,7 @@ static void hSt() {
   c.command = d["command"] | c.command;
   c.args = d["args"] | c.args;
   JsonDocument chk;
-  if (deserializeJson(chk, c.args) || !chk.is<JsonArray>()) return fail("Arguments는 JSON 배열이어야 합니다 (예: [])");
+  if (deserializeJson(chk, c.args) || !chk.is<JsonArray>()) return fail("Arguments 형식 오류 — JSON 배열만 가능 (예: [])");
   if (c.deviceId.length() < 8) return fail("Device ID 확인");
   Store::setSt(c);
   ok("저장됨");
@@ -347,9 +347,9 @@ static void hCode() {
   JsonDocument d;
   if (!body(d)) return;
   String code = d["code"] | "";
-  if (code.isEmpty()) return fail("코드가 비어 있습니다");
+  if (code.isEmpty()) return fail("코드 없음");
   Net::requestCodeExchange(code);
-  ok("토큰 요청 중 — 상태를 확인하세요");
+  ok("토큰 요청 중 — 상태 확인");
 }
 
 static void hEnroll() {
@@ -444,7 +444,7 @@ static void hPres() {
     id.trim();
     id.toLowerCase();
     if (slot < 0 || slot >= MAX_DEVICES || !Store::devices()[slot].used) return fail("기기 없음");
-    if (id.length() && !validUuid(id)) return fail(String(Store::devices()[slot].name) + ": ID 형식이 아닙니다 (8-4-4-4-12자리)");
+    if (id.length() && !validUuid(id)) return fail(String(Store::devices()[slot].name) + ": ID 형식 오류 (8-4-4-4-12자리)");
   }
   for (JsonObjectConst it : items) {
     int slot = it["slot"];
@@ -461,7 +461,7 @@ static void hPres() {
     Store::saveParams();
   }
   Presence::presPollNow();
-  ok("저장됨 — 위치를 조회합니다");
+  ok("저장됨 — 위치 조회 중");
 }
 
 static void hNtfy() {
@@ -469,7 +469,7 @@ static void hNtfy() {
   JsonDocument d;
   if (!body(d)) return;
   String u = d["url"] | "";
-  if (u.length() && !u.startsWith("http://") && !u.startsWith("https://")) return fail("http(s):// 로 시작해야 합니다");
+  if (u.length() && !u.startsWith("http://") && !u.startsWith("https://")) return fail("http(s):// 로 시작 필요");
   Store::setNtfyUrl(u);
   if (d["token"].is<const char*>()) {
     String t = d["token"].as<const char*>();
@@ -485,10 +485,10 @@ static void hHb() {
   JsonDocument d;
   if (!body(d)) return;
   String u = d["url"] | "";
-  if (u.length() && !u.startsWith("http://") && !u.startsWith("https://")) return fail("http(s):// 로 시작해야 합니다");
+  if (u.length() && !u.startsWith("http://") && !u.startsWith("https://")) return fail("http(s):// 로 시작 필요");
   Store::setHbUrl(u);
   if (u.length()) Net::requestHeartbeat();
-  ok(u.length() ? "저장됨 — 지금 한 번 보냅니다" : "저장됨 — Heartbeat 끔");
+  ok(u.length() ? "저장됨 — 지금 1회 전송" : "저장됨 — 꺼짐 감시 끔");
 }
 
 static void hCmd() {
@@ -497,11 +497,11 @@ static void hCmd() {
   if (!body(d)) return;
   String u = d["url"] | "";
   u.trim();
-  if (u.length() && !u.startsWith("http://") && !u.startsWith("https://")) return fail("http(s):// 로 시작해야 합니다");
-  if (u.length() && u == Store::ntfyUrl()) return fail("알림 토픽과 같으면 안 됩니다 — 알림 메시지를 명령으로 읽게 됩니다");
+  if (u.length() && !u.startsWith("http://") && !u.startsWith("https://")) return fail("http(s):// 로 시작 필요");
+  if (u.length() && u == Store::ntfyUrl()) return fail("알림 주소와 같음 — 서로 달라야 함");
   Store::setCmdUrl(u);
   if (u.length()) Net::requestCmdPoll();
-  ok(u.length() ? "저장됨 — 15초마다 확인합니다 (외출 중엔 1분)" : "저장됨 — 명령 수신 끔");
+  ok(u.length() ? "저장됨 — 15초마다 확인 (외출 중 1분)" : "저장됨 — 명령 수신 끔");
 }
 
 static void hTrace() {
@@ -510,10 +510,10 @@ static void hTrace() {
   if (!body(d)) return;
   String u = d["url"] | "";
   u.trim();
-  if (u.length() && !u.startsWith("https://")) return fail("https:// 로 시작해야 합니다");
+  if (u.length() && !u.startsWith("https://")) return fail("https:// 로 시작 필요");
   Store::setTraceUrl(u);
   if (u.length()) Net::requestTraceUpload();
-  ok(u.length() ? "저장됨 — 지금 한 번 올립니다" : "저장됨 — 기기에만 저장");
+  ok(u.length() ? "저장됨 — 지금 1회 업로드" : "저장됨 — 기기에만 저장");
 }
 
 static void hTraceFiles() {
@@ -538,9 +538,9 @@ static void hWifi() {
   JsonDocument d;
   if (!body(d)) return;
   String ssid = d["ssid"] | "";
-  if (ssid.isEmpty()) return fail("SSID가 비어 있습니다");
+  if (ssid.isEmpty()) return fail("Wi-Fi 이름 없음");
   Store::setWifi(ssid, d["pass"] | "");
-  ok("저장됨 — 재부팅합니다");
+  ok("저장됨 — 재부팅");
   delay(500);
   ESP.restart();
 }
@@ -628,7 +628,7 @@ void begin() {
   server.on("/api/st/check", HTTP_POST, [] {
     if (!auth()) return;
     Net::requestCheck();
-    ok("확인 요청 — 상태를 보세요");
+    ok("확인 요청 — 상태 확인");
   });
   server.on("/api/st/test", HTTP_POST, [] {
     if (!auth()) return;
@@ -664,9 +664,9 @@ void begin() {
   server.on("/api/trace/file", HTTP_GET, hTraceFile);
   server.on("/api/trace/upload", HTTP_POST, [] {
     if (!auth()) return;
-    if (Store::traceUrl().isEmpty()) return fail("업로드 URL이 없습니다");
+    if (Store::traceUrl().isEmpty()) return fail("업로드 주소 없음");
     Net::requestTraceUpload();
-    ok("업로드 요청 — 상태를 보세요");
+    ok("업로드 요청 — 상태 확인");
   });
   server.on("/api/wifi", HTTP_POST, hWifi);
   server.on("/api/admin", HTTP_POST, hAdmin);
@@ -691,10 +691,10 @@ void begin() {
   });
   server.on("/api/upd/install", HTTP_POST, [] {
     if (!auth()) return;
-    if (Ota::info().st != Ota::St::Available) return fail("설치할 새 버전이 없습니다. 먼저 확인하세요");
+    if (Ota::info().st != Ota::St::Available) return fail("설치할 새 버전 없음 — 먼저 확인 필요");
     Log::printf("업데이트 설치 요청 (웹)");
     Net::requestUpdInstall();
-    ok("다운로드 시작 — 1분 정도 걸립니다");
+    ok("다운로드 시작 — 약 1분");
   });
   server.on("/update", HTTP_POST, hUpdateDone, hUpdateUpload);
   server.onNotFound([] { server.send(404, "text/plain", "not found"); });
