@@ -72,6 +72,8 @@ struct Pres {
 
 void begin();
 
+void arrivalBusy();     // 귀가 처리 중(신호 감지, 확인 대기, 문 열기, 기록 정리): 외출 중 기록 업로드를 잠시 막는다
+bool uploadOk();        // 지금 귀가 기록을 올려도 문 열기와 겹치지 않는가
 void prepareArrival();  // 곧 귀가할 것 같음: SmartThings 연결을 준비하고 다른 네트워크 작업을 잠깐 미룬다
 bool requestUnlock(const char* who, uint32_t detectMs, bool test);
 void requestCodeExchange(const String& code);

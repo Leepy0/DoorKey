@@ -806,6 +806,7 @@ void tick() {
     if (E[slot].on && now - E[slot].confirmMs >= ARR_TAIL_SEC * 1000UL) epFinish(slot, now);
     if (r.st == St::Unseen) confirmAway(slot, r, P, now);
     if (r.st == St::Away) anyAway = true;
+    if (E[slot].on || r.stWait || delayOn[slot]) Net::arrivalBusy();
     presPoll(slot, r, now);
   }
   Net::setAnyAway(anyAway);

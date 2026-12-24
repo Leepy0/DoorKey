@@ -33,6 +33,8 @@ static QueueHandle_t q = nullptr;
 static SemaphoreHandle_t sMtx = nullptr;
 static Status S;
 static volatile bool anyAway = false;
+static volatile uint32_t arrBusyMs = 0;  // 외출 중인 폰의 신호가 잡혔거나 귀가 처리 중이던 마지막 시각
+static const uint32_t AWAY_UPLOAD_QUIET_MS = 120000;  // 외출 중에는 이만큼 조용해야 귀가 기록을 올린다 (뒤따라오는 사람 고려)
 static volatile uint32_t loopAliveMs = 0;
 static volatile uint32_t netAliveMs = 0;  // net 태스크가 마지막으로 돈 시각  // loop 태스크(BLE 판정·웹)가 마지막으로 돈 시각
 
@@ -1276,7 +1278,7 @@ static void task(void*) {
       if (!prep) heartbeatLoop();
       if (!prep) cmdLoop();
       if (!anyAway && !prep) Ota::periodic();  // 외출 중엔 업데이트 확인을 미룬다 (귀가 순간 문 열기와 겹치지 않게)
-      if (!anyAway && !prep) Trace::uploadLoop();  // 귀가 기록 업로드도 같은 이유로 외출 중엔 미룬다
+      if (uploadOk()) Trace::uploadLoop();     // 귀가 기록은 외출 중에도 주변이 조용하면 올린다
     }
     // 새벽 4시대, 모두 집에 있고 6시간 넘게 켜져 있으면 하루 한 번 재부팅 (조각난 내부 RAM 정리)
     if (!anyAway && millis() > 6UL * 3600 * 1000) {
@@ -1301,7 +1303,21 @@ static bool push(const Job& j, bool front = false) {
   return r == pdTRUE;
 }
 
-void prepareArrival() { prepMs = millis() | 1; }
+void arrivalBusy() { arrBusyMs = millis(); }
+
+void prepareArrival() {
+  prepMs = millis() | 1;
+  arrivalBusy();
+}
+
+// 외출 중인 사람이 있으면 외출 중인 폰의 신호나 귀가 처리가 한동안 없고, 기다리는 작업도 없을 때만 올린다.
+// 업로드가 도는 동안에는 문 열기 요청이 뒤에서 기다리기 때문
+bool uploadOk() {
+  if (prepActive()) return false;
+  if (!anyAway) return true;
+  uint32_t busy = arrBusyMs;  // 먼저 읽는다: loop 태스크가 사이에 갱신해도 차이가 음수가 되지 않게
+  return millis() - busy > AWAY_UPLOAD_QUIET_MS && uxQueueMessagesWaiting(q) == 0;
+}
 
 bool requestUnlock(const char* who, uint32_t detectMs, bool test) {
   Job j = {};

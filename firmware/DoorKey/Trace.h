@@ -25,7 +25,7 @@ struct Info {
 void begin();
 
 // d에 "ev"를 넣어 넘긴다. ts·up·boot·n 필드를 붙여 오늘 파일에 한 줄로 쓴다.
-// urgent: 실패처럼 빨리 올려야 하는 기록 (외출 중인 사람이 없으면 바로 업로드)
+// urgent: 실패처럼 빨리 올려야 하는 기록 (다음 주기를 기다리지 않고, Net::uploadOk()가 되는 대로 업로드)
 void add(JsonDocument& d, bool urgent = false);
 void addLog(const char* msg);  // Log::printf 한 줄 복사
 

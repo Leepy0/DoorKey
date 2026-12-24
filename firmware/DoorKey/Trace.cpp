@@ -314,7 +314,7 @@ static int postChunk(const String& url, const uint8_t* data, size_t len, String&
   return code;
 }
 
-static void doUpload() {
+static void doUpload(bool force) {
   String base = Store::traceUrl();
   if (base.isEmpty() || !mounted) return;
   base += base.indexOf('?') >= 0 ? "&" : "?";
@@ -333,8 +333,13 @@ static void doUpload() {
   int code = 0;
   String msg = "올릴 것 없음";
   bool fail = false;
+  bool paused = false;  // 올리는 사이 귀가 신호가 잡힘: 문 열기가 먼저이므로 나머지는 조용해진 뒤에
   for (auto& r : v) {
     while (r.off < r.size && calls < 24 && !fail) {
+      if (!force && !Net::uploadOk()) {
+        paused = true;
+        break;
+      }
       size_t n = 0;
       {
         FsLock l;
@@ -348,7 +353,7 @@ static void doUpload() {
       String url = base + "d=" + r.day + "&off=" + r.off;
       String resp;
       code = postChunk(url, buf, n, resp);
-      if (code < 0 && Net::releaseTls()) code = postChunk(url, buf, n, resp);  // 메모리 부족이면 ST 연결을 닫고 한 번 더
+      if (code == HTTPC_ERROR_CONNECTION_REFUSED && Net::releaseTls()) code = postChunk(url, buf, n, resp);  // 메모리 부족이면 ST 연결을 닫고 한 번 더
       calls++;
       bool need;
       long have = code == 200 ? parseHave(resp, need) : -1;
@@ -371,13 +376,14 @@ static void doUpload() {
       FsLock l;
       writeOff(r.day, r.off);
     }
-    if (fail || calls >= 24) break;
+    if (fail || paused || calls >= 24) break;
   }
   free(buf);
-  if (!fail) msg = sent ? "올림 " + String(sent / 1024.0f, 1) + "KB" : String("올릴 것 없음");
+  if (paused) msg = "올림 " + String(sent / 1024.0f, 1) + "KB, 나머지는 잠시 뒤";
+  else if (!fail) msg = sent ? "올림 " + String(sent / 1024.0f, 1) + "KB" : String("올릴 것 없음");
   setUp(code, msg);
-  nextUpMs = millis() + (fail ? UP_RETRY_MS : UP_EVERY_MS);
-  if (!fail) urgentFlag = false;
+  nextUpMs = millis() + (fail ? UP_RETRY_MS : paused ? 0 : UP_EVERY_MS);
+  if (!fail && !paused) urgentFlag = false;
 }
 
 void uploadLoop(bool force) {
@@ -390,7 +396,7 @@ void uploadLoop(bool force) {
     nextUpMs = millis() + UP_EVERY_MS;
     return;
   }
-  doUpload();
+  doUpload(force);
 }
 
 // ---------------------------------------------------------------- 조회
