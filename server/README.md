@@ -16,7 +16,7 @@ ESP는 그대로 두고, 알림·귀가 기록을 이 Worker가 받아 텔레그
 2. main에 들어가면 `.github/workflows/worker.yml`이 D1을 만들고 배포한다 → `https://doorkey-bot.<계정>.workers.dev`
 3. Cloudflare 대시보드 › Workers › doorkey-bot › Settings › Variables and Secrets 에 비밀값(`wrangler.toml` 주석 목록) 입력
 4. 브라우저로 `https://doorkey-bot.<계정>.workers.dev/setup?k=<TG_SECRET>` 한 번 열기 → webhook 등록
-5. ESP 웹 UI › 시스템
+5. ESP 웹 UI › 연결 › 텔레그램 봇 › 봇 주소
    - 알림 URL: `https://doorkey-bot.<계정>.workers.dev/ntfy/<NTFY_PATH>`
    - 귀가 기록 URL: `https://doorkey-bot.<계정>.workers.dev/trace?k=<TRACE_KEY>`
    - 명령 토픽 URL: `https://doorkey-bot.<계정>.workers.dev/cmd/<NTFY_PATH>` (ntfy.sh 하루 메시지 한도를 안 씀. 예전 ntfy 토픽이어도 동작은 하지만 한도에 걸리면 명령이 안 감)

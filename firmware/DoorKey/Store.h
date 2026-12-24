@@ -3,7 +3,7 @@
 #include <ArduinoJson.h>
 #include "config.h"
 
-// 판정 파라미터 (웹 UI > 설정)
+// 판정 파라미터 (웹 UI > 문 열기)
 struct Params {
   bool autoEnabled = true;       // 자동 열기 전체 스위치
   int8_t arriveRssi = -85;       // 귀가 판정 최소 RSSI
@@ -19,6 +19,7 @@ struct Params {
   uint8_t activeTo = 24;         // (시, 1~24). 0~24 이면 항상
   bool keepWarm = true;          // 외출 중 SmartThings TLS 연결 미리 유지
   bool presFallback = false;     // SmartThings 위치 조회가 안 될 때 BLE 이탈 신호만으로 외출 판단 (기본: 외출로 안 바꿈)
+  bool autoUpdate = false;       // 새벽 정기 재부팅 때(모두 집에 있을 때만) 새 펌웨어가 있으면 설치
   bool labelAsk = true;          // 귀가할 때마다 '일찍/정상/늦음' 버튼이 달린 알림 (명령 토픽이 있어야 버튼이 동작)
   bool requireStHome = true;     // 비컨 키 없는 폰(아이폰): 귀가 때 SmartThings 위치가 '집'으로 바뀐 뒤에만 열기 (재생 공격 방지, 늦게 열릴 수 있음)
 };

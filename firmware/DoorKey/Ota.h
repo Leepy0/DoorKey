@@ -23,6 +23,7 @@ void loop();        // loop()에서 호출: 새 버전 정상 확인
 void periodic();    // net 태스크: 주기 확인
 void check();       // net 태스크
 void install();     // net 태스크
+void autoInstall(); // net 태스크: 새 버전이 있으면 설치. 이미 한 번 설치해 본 버전은 건너뜀 (되돌려진 버전을 매일 다시 설치하지 않게)
 void markPending(); // 새 펌웨어를 쓴 직후 (웹 업로드 포함)
 Info info();
 const char* stName(St s);

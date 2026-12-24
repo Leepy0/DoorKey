@@ -273,10 +273,30 @@ void install() {
   }
   if (!Update.end(true)) return fail("설치 실패: %s", Update.errorString());
 
+  {
+    Preferences p;
+    p.begin(NS, false);
+    p.putString("tried", manVersion);  // autoInstall()이 같은 버전을 되풀이하지 않게
+    p.end();
+  }
   markPending();
   Log::printf("업데이트 %s 설치 완료 — 재부팅", manVersion.c_str());
   delay(1000);
   ESP.restart();
+}
+
+void autoInstall() {
+  check();
+  if (info().st != St::Available) return;
+  Preferences p;
+  p.begin(NS, true);
+  String tried = p.getString("tried", "");
+  p.end();
+  if (tried == manVersion) {
+    Log::printf("자동 업데이트: %s는 이미 설치해 본 버전이라 건너뜀 (웹 UI에서는 설치 가능)", manVersion.c_str());
+    return;
+  }
+  install();
 }
 
 // ---------------------------------------------------------------- 롤백

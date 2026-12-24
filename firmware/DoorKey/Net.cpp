@@ -1287,6 +1287,10 @@ static void task(void*) {
       if (now > 1700000000 && localtime_r(&now, &lt) && lt.tm_hour == 4) {
         Log::printf("새벽 정기 재부팅 (가동 %lu시간)", (unsigned long)(millis() / 3600000UL));
         if (WiFi.isConnected()) Trace::uploadLoop(true);  // 쌓인 기록 먼저 올리기
+        if (WiFi.isConnected() && Store::params().autoUpdate) {
+          api->stop();         // TLS 메모리 확보
+          Ota::autoInstall();  // 설치되면 여기서 재부팅. 새 버전이 없거나 실패하면 아래 정기 재부팅으로
+        }
         delay(500);
         ESP.restart();
       }

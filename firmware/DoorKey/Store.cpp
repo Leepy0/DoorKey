@@ -38,6 +38,7 @@ void paramsToJson(JsonObject o) {
   o["keepWarm"] = P.keepWarm;
   o["presFallback"] = P.presFallback;
   o["labelAsk"] = P.labelAsk;
+  o["autoUpdate"] = P.autoUpdate;
   o["requireStHome"] = P.requireStHome;
 }
 
@@ -65,6 +66,7 @@ bool paramsFromJson(JsonObjectConst o, String& err) {
   takeBool(o, "keepWarm", n.keepWarm);
   takeBool(o, "presFallback", n.presFallback);
   takeBool(o, "labelAsk", n.labelAsk);
+  takeBool(o, "autoUpdate", n.autoUpdate);
   takeBool(o, "requireStHome", n.requireStHome);
   if (!takeInt(o, "arriveRssi", n.arriveRssi, -100, -30, err)) return false;
   if (!takeInt(o, "confirmCount", n.confirmCount, 1, 5, err)) return false;

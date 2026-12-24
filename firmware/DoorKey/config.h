@@ -3,7 +3,7 @@
 // DoorKey 기본 설정
 // - 여기 값은 "최초 부팅 시 기본값"이다.
 // - 한 번 부팅한 뒤에는 웹 UI에서 바꾼 값(NVS 저장)이 우선한다.
-// - 공장 초기화: 웹 UI > 시스템 > 설정 초기화
+// - 공장 초기화: 웹 UI > 관리 > 설정 초기화
 // ============================================================================
 
 #define FW_VERSION "1.0.22"
@@ -14,7 +14,7 @@
 
 // ---- 웹 UI / OTA 로그인 ----
 #define ADMIN_USER         "admin"
-#define DEFAULT_ADMIN_PASS "doorkey"   // 첫 접속 후 반드시 변경 (웹 UI > 시스템)
+#define DEFAULT_ADMIN_PASS "doorkey"   // 첫 접속 후 반드시 변경 (웹 UI > 관리)
 
 // ---- 네트워크 ----
 #define HOSTNAME      "doorkey"        // http://doorkey.local
@@ -44,7 +44,7 @@
 #define DEFAULT_ST_REDIRECT   "https://httpbin.org/get"
 
 // ---- SmartThings 폰 위치로 외출 확인 (기기별 위치 기기 ID를 넣었을 때만) ----
-// SmartThings API는 계정당 호출 한도가 있다(유료 플랜 월 10만 회). 하루 호출 수는 웹 UI SmartThings 탭에 나온다
+// SmartThings API는 계정당 호출 한도가 있다(유료 플랜 월 10만 회). 하루 호출 수는 웹 UI 연결 탭에 나온다
 #define PRES_POLL_FAST_SEC   60    // 미감지(외출 확인 중) 처음 PRES_FAST_FOR_SEC 동안 조회 주기
 #define PRES_FAST_FOR_SEC    600
 #define PRES_POLL_UNSEEN_SEC 300   // 그 뒤 미감지 조회 주기

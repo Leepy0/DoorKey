@@ -361,20 +361,6 @@ static void hEnroll() {
   ok("등록 모드 시작");
 }
 
-static void hDeviceAdd() {
-  if (!auth()) return;
-  JsonDocument d;
-  if (!body(d)) return;
-  uint8_t irk[16];
-  if (!Irk::fromHex(d["irk"] | "", irk)) return fail("IRK는 16진수 32자");
-  int slot = Store::addDevice(d["name"] | "기기", irk);
-  if (slot < 0) return fail("기기 수 초과");
-  Presence::resetSlot(slot);
-  Ble::rebuildIrkTable();
-  Log::printf("IRK 수동 추가: %s", Store::devices()[slot].name);
-  ok("추가됨");
-}
-
 static void hDeviceUpdate() {
   if (!auth()) return;
   JsonDocument d;
@@ -655,7 +641,6 @@ void begin() {
     Ble::cancelEnroll();
     ok("취소");
   });
-  server.on("/api/device/add", HTTP_POST, hDeviceAdd);
   server.on("/api/device/update", HTTP_POST, hDeviceUpdate);
   server.on("/api/device/delete", HTTP_POST, hDeviceDelete);
   server.on("/api/device/state", HTTP_POST, hDeviceState);
