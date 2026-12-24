@@ -123,7 +123,7 @@ export async function setHomeLocation(env: Env, q: string): Promise<string> {
   const m = q.match(/^(-?\d{1,2}(?:\.\d+)?)\s*[, ]\s*(-?\d{1,3}(?:\.\d+)?)$/);
   if (m) loc = { lat: Number(m[1]), lon: Number(m[2]), name: "좌표" };
   else loc = (await geoNominatim(q)) ?? (await geoOpenMeteo(q));
-  if (!loc || !isFinite(loc.lat) || !isFinite(loc.lon)) return `"${q}" 위치를 못 찾았어요. 시·구·동을 같이 적어 보세요 (예: 광주 서구 금호동)`;
+  if (!loc || !isFinite(loc.lat) || !isFinite(loc.lon)) return `"${q}" 위치를 못 찾았어요. 시·구·동을 같이 적어 보세요 (예: 서울 중구 명동)`;
   loc = { lat: Math.round(loc.lat * 100) / 100, lon: Math.round(loc.lon * 100) / 100, name: (loc.name || q).slice(0, 60), src: "user" };
   await kvPut(env.DB, "home_loc", JSON.stringify(loc));
   await addEvent(env.DB, "home_loc", { src: "user" });

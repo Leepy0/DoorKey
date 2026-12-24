@@ -113,7 +113,7 @@ const TOOLS: Anthropic.Tool[] = [
   },
   {
     name: "set_home_location",
-    description: "사용자가 집 위치(동네 이름 또는 '위도,경도')를 알려 주면 브리핑 날씨 기준으로 저장한다. 예: '광주 서구 금호동'",
+    description: "사용자가 집 위치(동네 이름 또는 '위도,경도')를 알려 주면 브리핑 날씨 기준으로 저장한다. 예: '서울 중구 명동'",
     input_schema: {
       type: "object",
       properties: { place: { type: "string", description: "시·구·동 이름 또는 위도,경도" } },
