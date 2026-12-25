@@ -119,6 +119,7 @@ static void hStatus() {
   b["rpa"] = bs.rpaTotal;
   b["hit"] = bs.cacheHit;
   b["drop"] = bs.queueDrop;
+  b["badRssi"] = bs.badRssi;
   b["rate"] = rate;
   JsonObject app = b["app"].to<JsonObject>();
   app["ago"] = agoSec(bs.appBeaconMs);

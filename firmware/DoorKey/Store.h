@@ -7,7 +7,7 @@
 struct Params {
   bool autoEnabled = true;       // 자동 열기 전체 스위치
   int8_t arriveRssi = -85;       // 귀가 판정 최소 RSSI
-  uint8_t confirmCount = 1;      // 귀가 판정에 필요한 감지 횟수 (5초 이내)
+  uint8_t confirmCount = 1;      // 1 = 자동 (신호 + 다른 근거 하나, Approach.h), 2~5 = 12초 안에 필요한 감지 횟수
   int8_t exitRssi = -80;         // 외출 판정: 사라지기 직전 최대 RSSI가 이 값 이상이어야 "현관으로 나감"
   uint16_t exitWindowSec = 180;  // 위 최대 RSSI를 보는 구간 (마지막 감지 이전 N초, 최대 300)
   uint16_t absentSec = 90;       // 이 시간 동안 안 보이면 부재

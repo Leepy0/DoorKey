@@ -40,7 +40,7 @@ static int cacheNext = 0;
 
 static QueueHandle_t detQ = nullptr;
 
-static std::atomic<uint32_t> stAdv{0}, stRpa{0}, stHit{0}, stDrop{0};
+static std::atomic<uint32_t> stAdv{0}, stRpa{0}, stHit{0}, stDrop{0}, stBadRssi{0};
 static std::atomic<uint32_t> appMs{0};
 static std::atomic<int8_t> appRssi{0}, appSlot{-1}, appTag{0};
 static NimBLEUUID appUuid(APP_BEACON_UUID);
@@ -163,6 +163,10 @@ class ScanCB : public NimBLEScanCallbacks {
       appTag = tag;
     }
     if (slot < 0) return;
+    if (d->getRSSI() >= 0) {  // 127 = 컨트롤러가 세기를 재지 못함. 그대로 두면 '아주 가까움'으로 읽힌다
+      stBadRssi++;
+      return;
+    }
 
     Det e{};
     e.slot = (uint8_t)slot;
@@ -201,6 +205,7 @@ Stats stats() {
   s.rpaTotal = stRpa;
   s.cacheHit = stHit;
   s.queueDrop = stDrop;
+  s.badRssi = stBadRssi;
   s.scanning = NimBLEDevice::getScan()->isScanning();
   s.appBeaconMs = appMs;
   s.appBeaconRssi = appRssi;
