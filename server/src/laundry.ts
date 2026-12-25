@@ -1,7 +1,7 @@
 // 세탁기·건조기·에어드레서 완료 알림 (1분 cron이 부르고, 기기마다 다음 조회 시각을 지켜 ST 호출을 아낀다)
 //   대기 중 10분마다, 도는 중 3분마다(완료 예정 시각을 알면 그때 맞춰) 조회
 //   끝나면 바로 알림(소리) → 꺼내지 않으면 15분 뒤, 그다음 30분마다 다시 알림(최대 4번)
-//   23~07시는 다시 알림 보류, 12시간 지나면 포기. '꺼냈어요' 버튼·문 열림·다시 시작하면 멈춤
+//   23~07시는 완료 알림·다시 알림 모두 보류 → 아침 7시까지 안 꺼냈으면 그때 한 번 알림 (사용자 지정 12-26), 12시간 지나면 포기. '꺼냈어요' 버튼·문 열림·다시 시작하면 멈춤
 //   세탁기가 끝난 뒤 건조기가 돌기 시작하면 세탁물을 꺼낸 것으로 본다 (사용자 지정 12-25)
 import { type Env, kstHour, now } from "./env";
 import { addEvent, kvGet, kvPut } from "./store";
@@ -25,6 +25,7 @@ type St = {
   remindAt?: number; // 다음 다시 알림 시각
   job?: string;
   wrinkle?: boolean; // 완료 뒤 구김 방지 동작을 봤음
+  quiet?: boolean; // 밤에 끝나서 완료 알림을 아직 안 보냄
   sig?: string; // 진단용 마지막 상태
 };
 
@@ -84,9 +85,15 @@ async function tick(env: Env): Promise<void> {
       } else if (quietHour()) {
         st.remindAt = nextMorning(t);
       } else {
-        st.reminded = (st.reminded ?? 0) + 1;
         const mins = Math.round((t - (st.doneAt ?? t)) / 60);
-        await broadcast(env, `🧺 ${d.name} 끝난 지 ${mins}분 됐어요. 아직 안 꺼냈나요? (${st.reminded}/${MAX_REMIND})`, outButton(d.id));
+        if (st.quiet) {
+          // 밤사이 끝난 것: 아침 첫 알림 (다시 알림 횟수에는 안 셈)
+          st.quiet = false;
+          await broadcast(env, `🧺 ${d.name} 밤사이 끝났어요 (${fmtKst(new Date((st.doneAt ?? t) * 1000).toISOString()).replace(" KST", "")}). 꺼내 주세요`, outButton(d.id));
+        } else {
+          st.reminded = (st.reminded ?? 0) + 1;
+          await broadcast(env, `🧺 ${d.name} 끝난 지 ${mins}분 됐어요. 아직 안 꺼냈나요? (${st.reminded}/${MAX_REMIND})`, outButton(d.id));
+        }
         st.remindAt = t + REMIND_EVERY;
       }
       changed = true;
@@ -186,6 +193,14 @@ async function notifyDone(env: Env, d: { id: string; name: string }, st: St, t: 
   st.reminded = 0;
   st.wrinkle = false;
   st.remindAt = t + FIRST_REMIND;
+  if (quietHour()) {
+    // 밤에는 알리지 않음: 아침 7시까지 안 꺼냈으면 그때 알림
+    st.quiet = true;
+    st.remindAt = nextMorning(t);
+    await addEvent(env.DB, "laundry", { name: d.name, ev: "done", job: st.job, note, quiet: true });
+    return;
+  }
+  st.quiet = false;
   await addEvent(env.DB, "laundry", { name: d.name, ev: "done", job: st.job, note });
   await broadcast(env, `🧺 ${d.name} 끝났어요 (${fmtKst(new Date(t * 1000).toISOString()).replace(" KST", "")}${note ? ", " + note : ""})`, outButton(d.id));
 }
