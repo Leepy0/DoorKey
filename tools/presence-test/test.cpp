@@ -73,21 +73,71 @@ static const std::vector<Test> T = {
        setSt(0, 1); run(12000); OK(unlocks.size() == 1); OK(state(0) == St::Home);
        det(1, -80, Ble::TAG_OK, true); run(100); OK(unlocks.size() == 1); OK(state(1) == St::Home);
      }},
-    {"집 안의 폰을 외출로 잘못 봤을 때: 밤새 약한 신호가 들락거려도 안 연다", [](uint64_t s) {
+    {"나간 흔적이 없고 '외출'인 폰: 밤새 약한 신호가 들락거리면 열지 않고 재실로 되돌린다", [](uint64_t s) {
        reset(s); phone(0, "폰 A", true, true); leave(0, -90, 3600000, Ble::TAG_OK, true);
        OK(state(0) == St::Away);
        static const int sig[] = {-94, -89, -89, -86, -90, -88, -95, -87, -85, -87, -93, -88, -94, -88, -96, -86};
        for (int i = 0; i < 160; i++) { det(0, sig[i % 16], Ble::TAG_OK, true); run(i % 4 == 3 ? 400000 : 3000); }
-       OK(unlocks.empty()); OK(state(0) == St::Away); OK(stCalls < 200);
+       OK(unlocks.empty()); OK(count("\"outcome\":\"stay\"") >= 1); OK(count("\"from\":\"away\"") == count("\"outcome\":\"stay\""));
+       OK(stCalls < 260);
      }},
-    {"근처에 오래 머물다가 다가오면 추세를 보고 연다", [](uint64_t s) {
+    {"나간 흔적이 없고 '외출'인 폰: 뚜렷이 가까워지면 연다", [](uint64_t s) {
+       reset(s); phone(0, "폰 A", true, true); leave(0, -90, 3600000, Ble::TAG_OK, true);
+       det(0, -92, Ble::TAG_OK, true); run(20000);  // SmartThings '외출'을 받아 둔 상태에서
+       det(0, -88, Ble::TAG_OK, true); run(1000); det(0, -84, Ble::TAG_OK, true); run(1000); OK(unlocks.empty());
+       det(0, -70, Ble::TAG_OK, true); run(1000); det(0, -86, Ble::TAG_OK, true); run(1000); OK(unlocks.empty());  // 튄 값 하나
+       mark(); for (int i = 0; i < 4; i++) { det(0, -76 + i, Ble::TAG_OK, true); run(4500); }
+       OK(unlocks.size() == 1); OK(openedAt() <= 9.1); run(120000); OK(count("\"by\":\"near\"") == 1);
+     }},
+    {"나갈 때 신호가 약했어도 '집'으로 바뀌었으면 신호 두 번으로 바로 연다", [](uint64_t s) {
+       reset(s); phone(0, "폰 A", true, true); leave(0, -92, 3600000, Ble::TAG_OK, true); setSt(0, 1); run(90000);
+       mark(); det(0, -90, Ble::TAG_OK, true); run(1500); det(0, -89, Ble::TAG_OK, true); run(100);
+       OK(unlocks.size() == 1); OK(openedAt() <= 1.6);
+     }},
+    {"외출 중 약한 신호가 스친 적이 있어도 돌아오면 바로 연다", [](uint64_t s) {
+       for (int stray : {-96, -88}) for (int ago : {120, 1800, 5400}) {
+         reset(s += 20000000); phone(0, "폰 A", true, true); leave(0, -70, 7200000, Ble::TAG_OK, true);
+         det(0, stray, Ble::TAG_OK, true); run(ago * 1000 - 80000); OK(unlocks.empty()); setSt(0, 1); run(80000);
+         mark(); det(0, -90, Ble::TAG_OK, true); run(2000); det(0, -89, Ble::TAG_OK, true); run(100);
+         OK(unlocks.size() == 1); OK(openedAt() <= 2.1);
+         run(120000); OK(count("\"visits\":2") == (ago < 3600)); OK(count("\"detN\":1,") + count("\"detN\":2,") == 1);
+       }
+     }},
+    {"나갈 때 신호가 약하고 외출 중 스친 적도 있으면 가까워진 뒤에 연다", [](uint64_t s) {
+       reset(s); phone(0, "폰 A", true, true); leave(0, -89, 3600000, Ble::TAG_OK, true);
+       det(0, -95, Ble::TAG_OK, true); run(1800000); setSt(0, 1); run(80000);
+       mark(); for (int i = 0; i < 14; i++) { det(0, -90 + i * 2, Ble::TAG_OK, true); run(1000); }
+       OK(unlocks.size() == 1); OK(openedAt() <= 7); OK(state(0) == St::Home);
+     }},
+    {"SmartThings 응답이 늦어도(8초) 신호 두 번이면 바로 연다", [](uint64_t s) {
+       reset(s); phone(0, "폰 A", true, true); leave(0, -70, 3600000, Ble::TAG_OK, true); setSt(0, 1); stLatency = 8000;
+       mark(); det(0, -89, Ble::TAG_OK, true); run(1800); det(0, -93, Ble::TAG_OK, true); run(100);
+       OK(unlocks.size() == 1); OK(openedAt() <= 1.8);
+     }},
+    {"시간 코드 없는 광고가 먼저 와도, 미리 받은 '집'을 근거로 쓴다", [](uint64_t s) {
+       reset(s); phone(0, "폰 A", true, true); leave(0, -70, 3600000, Ble::TAG_OK, true); setSt(0, 1); run(90000);
+       det(0, -85); run(3000); OK(unlocks.empty());
+       mark(); det(0, -89, Ble::TAG_OK, true); run(50); OK(unlocks.size() == 1); OK(openedAt() == 0);
+     }},
+    {"외출 전 주소의 신호와 새 주소의 신호가 섞이면 열지 않는다", [](uint64_t s) {
        reset(s); phone(0, "폰 A", true, true); leave(0, -70, 3600000, Ble::TAG_OK, true);
-       for (int i = 0; i < 40; i++) { det(0, -94 - i % 3, Ble::TAG_OK, true); run(4000); }
-       OK(unlocks.empty());
-       det(0, -89, Ble::TAG_OK, true); run(1000); det(0, -90, Ble::TAG_OK, true); run(1000); OK(unlocks.empty());
-       mark();
-       for (int i = 0; i < 12; i++) { det(0, -90 + 2 * i, Ble::TAG_OK, true); run(1000); }
-       OK(unlocks.size() == 1); OK(openedAt() <= 6); run(120000); OK(count("\"by\":\"trend\"") == 1);
+       addrGen--; det(0, -80, Ble::TAG_OK, true); run(1000); addrGen++; det(0, -80, Ble::TAG_OK, true); run(100000);
+       OK(unlocks.empty()); OK(count("\"replay\"") == 1);
+     }},
+    {"수동으로 외출을 다시 누르면 앞서 스친 신호는 잊는다", [](uint64_t s) {
+       reset(s); phone(0, "폰 A", true, true); leave(0, -89, 3600000, Ble::TAG_OK, true);
+       det(0, -89, Ble::TAG_OK, true); run(200000); Presence::forceState(0, true); OK(Presence::rt(0).ap.n == 0); addrGen++;
+       run(900000); det(0, -90, Ble::TAG_OK, true); run(1000); det(0, -89, Ble::TAG_OK, true); run(100);
+       OK(unlocks.size() == 1);
+     }},
+    {"한 사람이 들어온 직후(같은 ms) 다른 폰 신호 한 번: 동행으로 보고 다시 열지 않는다", [](uint64_t s) {
+       for (int odd = 0; odd < 2; odd++) {
+         reset(s + odd * 20000000); phone(0, "폰 A", true, true); phone(1, "폰 B", false, true);
+         det(1, -60, Ble::TAG_OK, true); leave(0, -70, 3600000, Ble::TAG_OK, true); OK(state(1) == St::Away);
+         clockMs += odd; det(0, -92, Ble::TAG_OK, true); run(1000); det(0, -88, Ble::TAG_OK, true); Presence::tick();
+         run(3000); det(1, -89, Ble::TAG_OK, true); run(100);
+         OK(unlocks.size() == 1); OK(state(1) == St::Home);
+       }
      }},
     {"확인 횟수 3: 12초 안에 신호 3번", [](uint64_t s) {
        reset(s); Store::params().confirmCount = 3; phone(0, "폰 A", true, true); leave(0, -70, 3600000, Ble::TAG_OK, true);

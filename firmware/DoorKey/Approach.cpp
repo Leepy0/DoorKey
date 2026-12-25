@@ -3,16 +3,24 @@
 namespace Approach {
 
 void add(Track& t, uint32_t ms, int8_t rssi) {
+  uint32_t gap = 0;
   if (t.n) {
     Pk& last = t.pk[(t.head + Track::N - 1) % Track::N];
-    uint32_t gap = ms - last.ms;
+    gap = ms - last.ms;
     if (gap < SAME_MS) {
       if (rssi > last.rssi) last.rssi = rssi;
       return;
     }
     if (gap > FORGET_MS) t.n = 0;
   }
-  if (!t.n) t.firstMs = ms;
+  if (!t.n) {
+    t.firstMs = ms;
+    t.visits = 0;
+  }
+  if (!t.n || gap > LINGER_MS) {
+    t.visitMs = ms;
+    if (t.visits < 255) t.visits++;
+  }
   t.pk[t.head] = {ms, rssi};
   t.head = (t.head + 1) % Track::N;
   if (t.n < Track::N) t.n++;
@@ -20,6 +28,10 @@ void add(Track& t, uint32_t ms, int8_t rssi) {
 
 bool lingering(const Track& t, uint32_t now) {
   return t.n && now - t.firstMs > LINGER_MS && now - t.at(t.n - 1).ms <= FORGET_MS;
+}
+
+bool staying(const Track& t, uint32_t now) {
+  return lingering(t, now) && now - t.firstMs > STAY_MS && (t.visits >= STAY_VISITS || now - t.visitMs > STAY_MS);
 }
 
 bool recent(const Track& t, uint32_t now, int arrive) {
@@ -37,39 +49,33 @@ static int8_t mid3(int8_t a, int8_t b, int8_t c) {
 
 Out judge(const Track& t, uint32_t now, const Ctx& c) {
   Out o;
-  o.linger = lingering(t, now);
-  Pk w[Track::N];
+  o.suspect = c.suspect;
+  if (!t.n) return o;
+  bool three = t.n >= 3 && now - t.at(t.n - 3).ms <= NEAR_MS;
+  o.level = three ? mid3(t.at(t.n - 1).rssi, t.at(t.n - 2).rssi, t.at(t.n - 3).rssi) : t.at(t.n - 1).rssi;
+
   int n = 0;
+  uint32_t t0 = 0;
+  float sx = 0, sy = 0, sxx = 0, sxy = 0;
   for (int i = 0; i < t.n; i++) {
     const Pk& p = t.at(i);
     if (now - p.ms > WIN_MS || p.rssi < c.arrive - WEAK_DB) continue;
-    w[n++] = p;
+    if (!n++) t0 = p.ms;
     if (o.best < c.arrive && p.rssi >= c.arrive) o.hold = now - p.ms;
     if (p.rssi > o.best) o.best = p.rssi;
+    float x = (p.ms - t0) / 1000.0f;
+    sx += x;
+    sy += p.rssi;
+    sxx += x * x;
+    sxy += x * p.rssi;
   }
   o.n = (uint8_t)n;
-  if (!n) return o;
-  o.level = n >= 3 ? mid3(w[n - 1].rssi, w[n - 2].rssi, w[n - 3].rssi) : w[n - 1].rssi;
-  if (n >= 2) {  // 최소제곱 기울기
-    float mx = 0, my = 0, sxx = 0, sxy = 0;
-    for (int i = 0; i < n; i++) {
-      mx += (w[i].ms - w[0].ms) / 1000.0f;
-      my += w[i].rssi;
-    }
-    mx /= n;
-    my /= n;
-    for (int i = 0; i < n; i++) {
-      float x = (w[i].ms - w[0].ms) / 1000.0f - mx;
-      sxx += x * x;
-      sxy += x * (w[i].rssi - my);
-    }
-    if (sxx > 0) o.slope = sxy / sxx;
-  }
+  float den = n * sxx - sx * sx;
+  if (n >= 2 && den > 0) o.slope = (n * sxy - sx * sy) / den;  // 최소제곱 기울기
 
   if (o.best < c.arrive) return o;  // 기준을 넘은 신호는 꼭 있어야 한다
-  if (o.linger || c.doubt) {
-    if (n >= TREND_N && (o.level >= c.arrive + NEAR_DB || (o.level >= c.arrive + TREND_DB && o.slope >= TREND_SLOPE)))
-      o.by = By::Trend;
+  if (c.suspect) {
+    if (three && o.level >= c.arrive + NEAR_DB) o.by = By::Near;
   } else if (c.confirm > 1) {
     if (n >= c.confirm) o.by = By::Count;
   } else if (n >= 2) {
@@ -88,7 +94,7 @@ const char* byName(By b) {
     case By::Pal: return "pal";
     case By::St: return "st";
     case By::Count: return "count";
-    case By::Trend: return "trend";
+    case By::Near: return "near";
     default: return "";
   }
 }
