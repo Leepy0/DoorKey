@@ -1,5 +1,6 @@
 #pragma once
 #include <Arduino.h>
+#include "Approach.h"
 #include "Ble.h"
 #include "config.h"
 
@@ -16,7 +17,8 @@
 //     위치 기기 ID 있음: SmartThings가 '외출'을 2회 연속 보여야 함 (이번 외출에 해당하는 것만)
 //                       조회가 안 되면 → 설정에 따라 BLE 이탈 신호로 판단하거나, 외출로 바꾸지 않음
 //     위치 기기 ID 없음: 사라지기 직전 최대 RSSI >= exitRssi (현관으로 나간 것으로 봄)
-//  외출 ──RSSI >= arriveRssi 감지 ×confirmCount──> 재실 + 문 열기
+//  외출 ──RSSI >= arriveRssi 감지 + 근거 하나 더 (Approach.h)──> 재실 + 문 열기
+//     신호 한 번만 튀고 이어지지 않으면 외출 그대로 둔다
 //     비컨 키가 있는 폰: 앱 광고의 시간 코드가 맞는 광고만 센다 (녹음한 광고 재생 방지)
 //     비컨 키 없는 폰 + 'SmartThings 집 확인' 켬: 위치가 '집'이 된 뒤에 연다 (최대 ST_WAIT_SEC)
 //     단, 짧은 외출 / 외출 전 BLE 주소 재등장 / 자동 열기 꺼짐 / 허용 시간대 아님 / 쿨다운이면 열지 않음
@@ -50,8 +52,10 @@ struct Rt {
   int8_t sec[300];             // 초 단위 최대 RSSI (-127 = 없음)
   uint32_t secHead = 0;
   int8_t lastExitPeak = -127;  // 사라지기 직전 exitWindowSec 동안의 최대 RSSI
-  uint8_t streak = 0;
-  uint32_t streakFirstMs = 0;
+  Approach::Track ap;          // 이번 외출 동안 받은 신호
+  bool pend = false;           // 귀가 기준은 넘었지만 근거가 모자라 기다리는 중 (Approach::WIN_MS까지)
+  Ble::Det pendDet = {};       // 그 신호
+  uint32_t spikeMs = 0;        // 이번 외출에서 '이어지지 않은 신호'를 마지막으로 기록한 시각 (0 = 없음)
   bool staleNotified = false;  // 이번 미감지 동안 '조회 안 됨' 알림을 보냈는가
   char lastEvent[128] = {0};
   // 귀가 기록용: 외출·미감지가 된 뒤 처음 잡힌 신호

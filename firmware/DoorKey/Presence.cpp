@@ -21,6 +21,7 @@ static const uint32_t ST_WAIT_POLL_SEC = 10;  // 그동안 위치 조회 주기
 static const uint32_t ST_HOME_FRESH_MS = 60000;  // 감지 전 이 시간 안에 받은 '집'은 다시 묻지 않는다 (약한 신호 때 미리 조회)
 static const uint32_t PREP_GAP_MS = 45000;       // 귀가 준비를 다시 하기까지. ST_HOME_FRESH_MS보다 짧아야 미리 받은 '집'이 낡지 않는다
 static uint32_t prepAtMs[MAX_DEVICES];
+static bool fastTick = false;  // 귀가 확인을 기다리는 중: tick을 자주 돌려 응답이 오자마자 연다
 
 static const char* devName(int slot) { return Store::devices()[slot].name; }
 
@@ -103,7 +104,10 @@ static void setStV(int slot, St s, bool log, const char* fmt, va_list ap) {
     r.arrFirstRssi = -127;
     r.arrAboveMs = 0;
     r.arrDetN = 0;
+    r.ap = Approach::Track();
+    r.spikeMs = 0;
   }
+  r.pend = false;
   if (s != St::Home) r.stWait = false;
   if (s == St::Away && r.st != St::Away) {
     r.tagRej = 0;
@@ -293,8 +297,10 @@ struct Ep {
   int8_t stVal = -1;
   uint32_t stSince = 0;
   int32_t stOkAgo = -1;     // 마지막 조회 성공이 판정 몇 초 전인가 (-1 = 없음)
+  Approach::Out ap;         // 귀가로 본 근거 (외출에서 돌아온 것만)
 };
 static Ep E[MAX_DEVICES];
+static Approach::Out apOut[MAX_DEVICES];  // 마지막 귀가 판정 (epStart가 기록에 옮긴다)
 
 static void curveJson(const Rt& r, uint32_t fromSec, uint32_t toSec, JsonArray a) {
   for (uint32_t s = fromSec; s <= toSec; s++) a.add(secValid(r, s) ? (int)r.sec[s % 300] : -127);
@@ -376,6 +382,10 @@ static void epStart(int slot, Rt& r, const Ble::Det& d, bool fromAway, const cha
   e.aboveMs = r.arrAboveMs;
   e.detN = r.arrDetN;
   e.awaySec = awaySec;
+  if (fromAway) {
+    e.ap = apOut[slot];
+    apOut[slot] = Approach::Out();
+  }
   if (hasPres(slot)) {
     Net::Pres p = Net::pres(slot);
     e.stHas = true;
@@ -412,6 +422,24 @@ static void epFinish(int slot, uint32_t now) {
     st["val"] = e.stVal;  // -1 모름, 0 외출, 1 집
     st["since"] = e.stSince;
     st["okAgo"] = e.stOkAgo;
+  }
+  if (e.ap.by != Approach::By::None) {
+    // 귀가로 본 근거와 그때까지 받은 신호 (판정 기준을 다시 맞출 때 쓴다)
+    JsonObject a = d["ap"].to<JsonObject>();
+    a["by"] = Approach::byName(e.ap.by);
+    a["n"] = e.ap.n;
+    a["lv"] = e.ap.level;
+    a["sl"] = (int)(e.ap.slope * 10) / 10.0f;
+    a["hold"] = e.ap.hold;  // 기준을 처음 넘은 신호부터 귀가로 확정할 때까지 (ms)
+    if (e.ap.linger) a["linger"] = true;
+    JsonArray k = a["pk"].to<JsonArray>();
+    for (int i = 0; i < r.ap.n; i++) {
+      const Approach::Pk& x = r.ap.at(i);
+      if ((int32_t)(e.confirmMs - x.ms) > 60000) continue;
+      JsonArray v = k.add<JsonArray>();
+      v.add((int32_t)(x.ms - e.confirmMs));
+      v.add(x.rssi);
+    }
   }
   JsonObject p = d["params"].to<JsonObject>();
   p["arrive"] = P.arriveRssi;
@@ -503,8 +531,11 @@ static uint32_t awaySecAt(const Rt& r, uint32_t ms) {
   return d > 0 ? (uint32_t)d / 1000 : 0;
 }
 
+static uint32_t lastArriveMs = 0;  // 방금(Approach::WIN_MS 안) 귀가한 폰이 있으면 그 시각 (0 = 없음, tick에서 지운다)
+
 // 귀가 확정 뒤 마지막 단계: 쿨다운이면 열지 않고, 아니면 (지연 후) 연다
 static void openOrCooldown(int slot, Rt& r, const Ble::Det& d, const Params& P, uint32_t awaySec, const char* via) {
+  lastArriveMs = millis() | 1;
   if (lastUnlockReqMs && millis() - lastUnlockReqMs < P.cooldownSec * 1000UL) {
     epStart(slot, r, d, true, "cooldown", false, false, awaySec);  // 같이 들어온 사람: 따로 묻지 않음
     setSt(slot, St::Home, "귀가 — 방금 열려서 다시 열지 않음");
@@ -539,18 +570,40 @@ static void prepArrival(int slot, const Params& P) {
   if (!P.autoEnabled || (prepAtMs[slot] && now - prepAtMs[slot] < PREP_GAP_MS)) return;
   prepAtMs[slot] = now | 1;
   Net::prepareArrival();
-  if (P.requireStHome && !Store::devices()[slot].hasBkey && hasPres(slot)) presNextMs[slot] = now;
+  if (!hasPres(slot)) return;
+  // 위치는 귀가 근거로도 쓰므로 모든 폰을 조회한다. 오래 머무는 폰은 추세로 판단하니 꼭 필요한 폰만 (호출 한도)
+  bool need = P.requireStHome && !Store::devices()[slot].hasBkey;
+  if (!need && Approach::lingering(R[slot].ap, now)) return;
+  presNextMs[slot] = now;
+  fastTick = true;
 }
 
-static void handleArrival(int slot, Rt& r, const Ble::Det& d, const Params& P) {
-  if (d.rssi < P.arriveRssi) {
-    r.streak = 0;
-    return;
+// 귀가 근거를 모은다 (Approach.h). 같이 외출한 폰은 지금 외출 중이거나 방금 귀가한 폰만 센다
+static Approach::Out judgeArrival(int slot, const Rt& r, uint32_t now, const Params& P) {
+  Approach::Ctx c = {P.arriveRssi, P.confirmCount, false, false, false};
+  c.pal = lastArriveMs != 0;
+  const Device* D = Store::devices();
+  for (int i = 0; i < MAX_DEVICES && !c.pal; i++)
+    c.pal = i != slot && D[i].used && D[i].enabled && R[i].st == St::Away && !Approach::lingering(R[i].ap, now) &&
+            Approach::recent(R[i].ap, now, P.arriveRssi);
+  if (hasPres(slot) && r.ap.n) {
+    // 나갈 때 현관 쪽을 지났는가. awayExact가 아니면(재부팅으로 되살림·수동 전환) 모르는 것이라 어느 쪽으로도 쓰지 않는다
+    bool exitSeen = r.lastExitPeak >= P.arriveRssi + Approach::EXIT_DB;
+    Net::Pres p = Net::pres(slot);
+    bool after = p.okMs && (int32_t)(p.okMs - r.ap.firstMs) >= 0;  // 첫 신호 뒤에 받은 값
+    uint32_t ep = epochNowP();
+    c.stHome = r.awayExact && exitSeen && after && p.val == 1 && ep && p.since > ep - (now - r.awaySinceMs) / 1000;
+    c.doubt = r.awayExact && !exitSeen && after && p.val == 0;
   }
-  const Device& dv = Store::devices()[slot];
-  if (dv.hasBkey && d.tag != Ble::TAG_OK) {
+  return Approach::judge(r.ap, now, c);
+}
+
+static void arrived(int slot, Rt& r, Ble::Det d, const Params& P, const Approach::Out& o);
+
+static void handleArrival(int slot, Rt& r, const Ble::Det& d, const Params& P) {
+  if (Store::devices()[slot].hasBkey && d.tag != Ble::TAG_OK) {
     // 비컨 키가 있는 폰은 시간 코드가 맞는 앱 광고만 귀가로 센다
-    r.streak = 0;
+    if (d.rssi < P.arriveRssi) return;
     // 폰의 다른 광고(코드 없음)는 그냥 무시. 앱 광고인데 코드가 안 맞거나, 코드가 틀린 것만 센다
     if (!(d.app || d.tag == Ble::TAG_BAD)) return;
     if (r.tagRej < 65535) r.tagRej++;
@@ -573,12 +626,50 @@ static void handleArrival(int slot, Rt& r, const Ble::Det& d, const Params& P) {
     }
     return;
   }
-  if (r.streak == 0 || d.ms - r.streakFirstMs > 5000) {
-    r.streak = 0;
-    r.streakFirstMs = d.ms;
+  Approach::add(r.ap, d.ms, d.rssi);
+  Approach::Out o = judgeArrival(slot, r, d.ms, P);
+  if (o.by != Approach::By::None) {
+    arrived(slot, r, d, P, o);
+  } else if (d.rssi >= P.arriveRssi && !r.pend) {
+    r.pend = true;  // 근거가 하나 더 모이기를 기다린다 (pendTick)
+    r.pendDet = d;
+    fastTick = true;
   }
-  if (++r.streak < P.confirmCount) return;
-  r.streak = 0;
+}
+
+// 기준을 넘은 신호가 있는데 근거가 모자란 폰: SmartThings 응답이나 다른 폰 신호가 오면 바로 귀가로 확정하고,
+// Approach::WIN_MS 동안 아무것도 안 오면 튄 값으로 보고 외출 그대로 둔다
+static void pendTick(int slot, Rt& r, const Params& P, uint32_t now) {
+  Approach::Out o = judgeArrival(slot, r, now, P);
+  if (o.by != Approach::By::None) {
+    arrived(slot, r, r.pendDet, P, o);
+    return;
+  }
+  if (now - r.pendDet.ms <= Approach::WIN_MS) return;
+  r.pend = false;
+  if (r.spikeMs && now - r.spikeMs < 600000) return;  // 기록은 10분에 한 번
+  if (!r.spikeMs)
+    Log::printf("[%s] 귀가 기준 신호 %d dBm이 이어지지 않아 열지 않음 (%s)", devName(slot), r.pendDet.rssi,
+                o.linger ? "근처에 머무는 중" : "튄 값으로 봄");
+  r.spikeMs = now | 1;
+  JsonDocument tr;
+  tr["ev"] = "spike";
+  tr["who"] = devName(slot);
+  tr["slot"] = slot;
+  tr["rssi"] = r.pendDet.rssi;
+  tr["awaySec"] = awaySecAt(r, r.pendDet.ms);
+  tr["sinceFirst"] = (r.pendDet.ms - r.ap.firstMs) / 1000;
+  tr["linger"] = o.linger;
+  if (hasPres(slot)) tr["st"] = Net::pres(slot).val;
+  Trace::add(tr);
+}
+
+// 귀가로 확정. d = 확정하게 한 신호 (세기는 근거로 센 것 중 가장 센 값으로 남긴다)
+static void arrived(int slot, Rt& r, Ble::Det d, const Params& P, const Approach::Out& o) {
+  const Device& dv = Store::devices()[slot];
+  d.rssi = o.best;
+  r.pend = false;
+  apOut[slot] = o;
 
   uint32_t awaySec = awaySecAt(r, d.ms);
   char why[64];
@@ -604,8 +695,14 @@ static void handleArrival(int slot, Rt& r, const Ble::Det& d, const Params& P) {
     r.stWaitAway = awaySec;
     r.stWaitDet = d;
     presNextMs[slot] = millis();
+    fastTick = true;
   } else {
-    openOrCooldown(slot, r, d, P, awaySec, "");
+    char via[40];
+    if (o.by == Approach::By::St) strcpy(via, ", SmartThings '집'");
+    else if (o.by == Approach::By::Pal) strcpy(via, ", 동행 신호");
+    else if (o.by == Approach::By::Trend) strcpy(via, ", 다가오는 추세");
+    else snprintf(via, sizeof(via), ", 신호 %u번", o.n);
+    openOrCooldown(slot, r, d, P, awaySec, via);
   }
 }
 
@@ -757,11 +854,13 @@ static void confirmAway(int slot, Rt& r, const Params& P, uint32_t now) {
 void tick() {
   static uint32_t lastTick = 0;
   uint32_t now = millis();
-  if (now - lastTick < 250) return;
+  if (now - lastTick < (fastTick ? 25 : 250)) return;
   lastTick = now;
 
   const Params& P = Store::params();
   bool anyAway = false;
+  fastTick = false;
+  if (lastArriveMs && now - lastArriveMs > Approach::WIN_MS) lastArriveMs = 0;
   Device* D = Store::devices();
 
   for (int slot = 0; slot < MAX_DEVICES; slot++) {
@@ -788,6 +887,7 @@ void tick() {
         }
       }
     }
+    if (r.st == St::Away && r.pend) pendTick(slot, r, P, now);
     if (r.stWait) {
       if (stHomeFresh(slot, r.stWaitMs)) {
         r.stWait = false;
@@ -806,7 +906,8 @@ void tick() {
     if (E[slot].on && now - E[slot].confirmMs >= ARR_TAIL_SEC * 1000UL) epFinish(slot, now);
     if (r.st == St::Unseen) confirmAway(slot, r, P, now);
     if (r.st == St::Away) anyAway = true;
-    if (E[slot].on || r.stWait || delayOn[slot]) Net::arrivalBusy();
+    if (E[slot].on || r.pend || r.stWait || delayOn[slot]) Net::arrivalBusy();
+    if (r.pend || r.stWait) fastTick = true;
     presPoll(slot, r, now);
   }
   Net::setAnyAway(anyAway);
@@ -820,6 +921,7 @@ static void resetRt(int slot) {
   presNextMs[slot] = 0;
   restored[slot] = false;
   prepAtMs[slot] = 0;
+  apOut[slot] = Approach::Out();
   Net::presReset(slot);
 }
 

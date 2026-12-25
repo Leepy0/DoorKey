@@ -36,6 +36,7 @@ struct Stats {
   uint32_t rpaTotal;
   uint32_t cacheHit;
   uint32_t queueDrop;
+  uint32_t badRssi;     // 세기 값이 없어 버린 등록 폰 광고 수
   bool scanning;
   // 갤럭시 앱 비컨 진단
   uint32_t appBeaconMs;  // 마지막 감지 millis (0 = 없음)
