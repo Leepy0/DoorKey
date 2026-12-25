@@ -1,12 +1,13 @@
 // 세탁기·건조기·에어드레서 완료 알림 (1분 cron이 부르고, 기기마다 다음 조회 시각을 지켜 ST 호출을 아낀다)
 //   대기 중 10분마다, 도는 중 3분마다(완료 예정 시각을 알면 그때 맞춰) 조회
 //   끝나면 바로 알림(소리) → 꺼내지 않으면 15분 뒤, 그다음 30분마다 다시 알림(최대 4번)
-//   23~07시는 완료 알림·다시 알림 모두 보류 → 아침 7시까지 안 꺼냈으면 그때 한 번 알림 (사용자 지정 12-26), 12시간 지나면 포기. '꺼냈어요' 버튼·문 열림·다시 시작하면 멈춤
+//   23시~기상 전에는 완료 알림·다시 알림 모두 보류 → 일어난 뒤(wake.ts) 아직 안 꺼냈으면 그때 한 번 알림 (사용자 지정 12-26), 12시간 지나면 포기. '꺼냈어요' 버튼·문 열림·다시 시작하면 멈춤
 //   세탁기가 끝난 뒤 건조기가 돌기 시작하면 세탁물을 꺼낸 것으로 본다 (사용자 지정 12-25)
-import { type Env, kstHour, now } from "./env";
+import { type Env, now } from "./env";
 import { addEvent, kvGet, kvPut } from "./store";
 import { broadcast } from "./telegram";
 import { deviceList, fmtKst, stGet } from "./st";
+import { mayNotify, nextCheck } from "./wake";
 
 const IDLE_POLL = 600;
 const RUN_POLL = 180;
@@ -82,8 +83,8 @@ async function tick(env: Env): Promise<void> {
         st.phase = "idle";
         st.remindAt = undefined;
         await addEvent(env.DB, "laundry", { name: d.name, ev: "give_up" });
-      } else if (quietHour()) {
-        st.remindAt = nextMorning(t);
+      } else if (!(await mayNotify(env))) {
+        st.remindAt = nextCheck(t);
       } else {
         const mins = Math.round((t - (st.doneAt ?? t)) / 60);
         if (st.quiet) {
@@ -193,10 +194,10 @@ async function notifyDone(env: Env, d: { id: string; name: string }, st: St, t: 
   st.reminded = 0;
   st.wrinkle = false;
   st.remindAt = t + FIRST_REMIND;
-  if (quietHour()) {
-    // 밤에는 알리지 않음: 아침 7시까지 안 꺼냈으면 그때 알림
+  if (!(await mayNotify(env))) {
+    // 밤·기상 전에는 알리지 않음: 일어난 뒤 아직 안 꺼냈으면 그때 알림
     st.quiet = true;
-    st.remindAt = nextMorning(t);
+    st.remindAt = nextCheck(t);
     await addEvent(env.DB, "laundry", { name: d.name, ev: "done", job: st.job, note, quiet: true });
     return;
   }
@@ -231,14 +232,3 @@ function findDoorOpen(main: any): boolean {
   return false;
 }
 
-const quietHour = () => {
-  const h = kstHour(now());
-  return h >= 23 || h < 7;
-};
-function nextMorning(t: number): number {
-  const k = new Date((t + 9 * 3600) * 1000);
-  k.setUTCHours(7, 0, 0, 0);
-  let m = Math.floor(k.getTime() / 1000) - 9 * 3600;
-  if (m <= t) m += 86400;
-  return m;
-}

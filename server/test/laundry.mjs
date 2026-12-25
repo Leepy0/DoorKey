@@ -1,0 +1,117 @@
+// 세탁 알림 상황별 테스트 (node test/laundry.mjs): 밤 보류·기상 감지·건조기 시작 = 꺼냄
+import { buildSync } from "esbuild";
+import { DatabaseSync } from "node:sqlite";
+import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import assert from "node:assert/strict";
+
+const root = new URL("..", import.meta.url).pathname;
+const out = join(mkdtempSync(join(tmpdir(), "ld-")), "m.mjs");
+buildSync({ entryPoints: [join(root, "src/laundry.ts")], bundle: true, format: "esm", platform: "node", outfile: out });
+const { laundryTick } = await import(pathToFileURL(out).href);
+
+let clock, sent, sentAt, st;
+Date.now = () => clock;
+const MIN = 60_000;
+
+function d1() {
+  const db = new DatabaseSync(":memory:");
+  for (const f of readdirSync(join(root, "migrations")).sort()) db.exec(readFileSync(join(root, "migrations", f), "utf8"));
+  const mk = (sql, a = []) => ({
+    bind: (...b) => mk(sql, b),
+    first: async () => db.prepare(sql).get(...a) ?? null,
+    all: async () => ({ results: db.prepare(sql).all(...a) }),
+    run: async () => (db.prepare(sql).run(...a), {}),
+  });
+  return { prepare: (s) => mk(s) };
+}
+
+const iso = (t) => (t == null ? undefined : new Date(t).toISOString());
+globalThis.fetch = async (url, init) => {
+  const u = new URL(url);
+  const J = (o, status = 200) => new Response(JSON.stringify(o), { status });
+  if (u.pathname.includes("/sendMessage")) {
+    sent.push(JSON.parse(init.body).text);
+    sentAt.push(clock);
+    return J({ ok: true, result: { message_id: 1 } });
+  }
+  st.calls++;
+  const cap = (id, c) => {
+    if (c === "switch" && st.sw[id]) return { id: c, status: { switch: { value: st.sw[id].v, timestamp: st.noTs ? undefined : iso(st.sw[id].t) } } };
+    if (c === "motionSensor" && st.motion) return { id: c, status: { motion: { value: st.motion.v, timestamp: iso(st.motion.t) } } };
+    return { id: c };
+  };
+  const dev = (id, label, caps) => ({ deviceId: id, label, locationId: "L", components: [{ id: "main", capabilities: caps.map((c) => (u.searchParams.get("includeStatus") ? cap(id, c) : { id: c })) }] });
+  if (u.pathname === "/v1/devices")
+    return J({ items: [dev("w", "세탁기", ["switch", "washerOperatingState"]), dev("y", "건조기", ["switch", "dryerOperatingState"]), dev("l1", "거실 등", ["switch", "switchLevel"]), dev("l2", "복도 조명", ["switch"]), dev("h", "전기매트", ["switch"]), dev("m", "거실 동작 센서", ["motionSensor"])] });
+  if (u.pathname === "/v1/locations") return J({ items: [{ locationId: "L" }] });
+  if (u.pathname.endsWith("/rooms")) return J({ items: [] });
+  if (u.pathname === "/v1/devices/w/status") return J({ components: { main: { washerOperatingState: { machineState: { value: st.w }, washerJobState: { value: st.w === "run" ? "wash" : "none" } } } } });
+  if (u.pathname === "/v1/devices/y/status") return J({ components: { main: { dryerOperatingState: { machineState: { value: st.y }, dryerJobState: { value: st.y === "run" ? "drying" : "none" } } } } });
+  throw new Error("모르는 주소 " + url);
+};
+
+// start: KST 시각 문자열, minutes 동안 1분씩
+async function run(name, { start, minutes, sw = {}, noTs = false, events = [] }, check) {
+  const T0 = Date.parse(start + "+09:00");
+  clock = T0;
+  sent = [];
+  sentAt = [];
+  st = { w: "run", y: "stop", sw, noTs, calls: 0 };
+  const env = { DB: d1(), TG_TOKEN: "T", TG_CHAT_ID: "1", ST_CLIENT_ID: "x", ST_CLIENT_SECRET: "y" };
+  await env.DB.prepare("INSERT INTO kv (k,v,exp) VALUES (?,?,NULL)").bind("st_tokens", JSON.stringify({ access: "a", refresh: "r", exp: T0 / 1000 + 1e6 })).run();
+  const ev = events.map(([m, f]) => ({ t: T0 + m * MIN, f })).sort((a, b) => a.t - b.t);
+  for (let m = 0; m <= minutes; m++) {
+    const tick = T0 + m * MIN;
+    while (ev.length && ev[0].t <= tick) {
+      clock = ev[0].t;
+      ev.shift().f(st, clock);
+    }
+    clock = tick;
+    await laundryTick(env);
+  }
+  try {
+    check(sent, sentAt);
+    console.log(`통과: ${name} (SmartThings ${st.calls}회)`);
+  } catch (e) {
+    console.error(`실패: ${name}\n${e.message}\n보낸 알림: ${JSON.stringify(sent, null, 1)}`);
+    process.exitCode = 1;
+  }
+}
+const kstAt = (s) => Date.parse(s + "+09:00");
+const has = (s, re) => s.some((x) => re.test(x));
+const done = (s, t) => (s.w = "stop");
+// 첫 알림이 '밤사이 끝났어요'이고 기상 시각부터 3분 안에 감 (그 뒤 30분 간격 다시 알림은 평소대로)
+const first = (wakeAt) => (s, at) => {
+  assert.match(s[0] ?? "", /밤사이 끝났어요/);
+  const d = (at[0] - kstAt(wakeAt)) / MIN;
+  assert.ok(d >= 0 && d <= 3, `첫 알림이 기상 ${d}분 뒤`);
+};
+
+await run("낮에 끝남 → 바로 알림", { start: "2026-12-26T14:00:00", minutes: 20, events: [[5, done]] }, (s) => assert.ok(/^🧺 세탁기 끝났어요/.test(s[0] ?? "")));
+
+await run("새벽에 끝남 → 조용, 06:30 거실 등 켜면 알림", { start: "2026-12-26T00:50:00", minutes: 400, events: [[7, done], [340, (s, t) => (s.sw.l1 = { v: "on", t })]] }, first("2026-12-26T06:30:00"));
+
+await run("밤새 켜 둔 등·05시 전 동작 감지는 기상 아님 → 10시에 알림", {
+  start: "2026-12-26T00:50:00", minutes: 560,
+  sw: { l2: { v: "on", t: kstAt("2026-12-25T22:00:00") } },
+  events: [[7, done], [190, (s, t) => (s.motion = { v: "active", t })], [192, (s, t) => (s.motion = { v: "inactive", t })]],
+}, first("2026-12-26T10:00:00"));
+
+await run("전기매트 켜짐은 기상 아님, 동작 감지 07:10 → 알림", {
+  start: "2026-12-26T04:00:00", minutes: 260,
+  events: [[10, done], [70, (s, t) => (s.sw.h = { v: "on", t })], [190, (s, t) => (s.motion = { v: "active", t })]],
+}, first("2026-12-26T07:10:00"));
+
+await run("켜진 시각을 못 받아도 새로 켜진 등이면 기상", {
+  start: "2026-12-26T00:50:00", minutes: 400, noTs: true,
+  sw: { l2: { v: "on", t: 0 } },
+  events: [[7, done], [340, (s, t) => (s.sw.l1 = { v: "on", t })]],
+}, first("2026-12-26T06:30:00"));
+
+await run("새벽에 끝난 세탁기 → 아침에 건조기 시작하면 알림 없음", {
+  start: "2026-12-26T00:50:00", minutes: 400,
+  events: [[7, done], [300, (s) => (s.y = "run")]],
+}, (s) => assert.ok(!has(s, /세탁기/), "세탁기 알림 없어야 함"));
