@@ -22,7 +22,7 @@ static const uint32_t NEAR_MS = 30000;      // Near에서 신호 3개를 묶는 
 static const int EXIT_DB = 4;               // 나갈 때 신호가 기준보다 이만큼 셌으면 현관으로 나간 외출
 static const uint32_t LINGER_MS = 60000;    // 첫 신호 뒤 이 시간이 지나도록 귀가로 이어지지 않으면 '머무는 중'
 static const uint32_t STAY_MS = 300000;     // 이만큼 머물면서 들락거리거나 계속 잡히면 '계속 있음'
-static const uint8_t STAY_VISITS = 3;       //   들락거림: LINGER_MS 넘게 조용하다 다시 잡힌 묶음 수
+static const uint8_t STAY_VISITS = 3;       //   들락거림: 끝난 신호 묶음 수 (LINGER_MS 넘게 조용하면 묶음이 끝난 것)
 static const uint32_t FORGET_MS = 3600000;  // 이만큼 조용했으면 이전 신호는 잊는다
 
 enum class By : uint8_t { None, Pair, Pal, St, Count, Near };

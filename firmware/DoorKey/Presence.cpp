@@ -21,6 +21,12 @@ static const uint32_t ST_WAIT_POLL_SEC = 10;  // 그동안 위치 조회 주기
 static const uint32_t ST_HOME_FRESH_MS = 60000;  // 감지 전 이 시간 안에 받은 '집'은 다시 묻지 않는다 (약한 신호 때 미리 조회)
 static const uint32_t PREP_GAP_MS = 45000;       // 귀가 준비를 다시 하기까지. ST_HOME_FRESH_MS보다 짧아야 미리 받은 '집'이 낡지 않는다
 static uint32_t prepAtMs[MAX_DEVICES];
+// 외출 중인데 신호가 귀가로 이어지지 않고 계속 잡히면(코드가 틀린 앱, 근처에 머묾) 위치 조회가 하루 수천 번이 돼 호출 한도를 넘는다.
+// 이번 외출에서 PREP_MAX번(신호가 잡힌 시간으로 약 15분)까지만 자주 묻고, 그 뒤에는 PREP_SLOW_MS마다 묻는다
+static uint8_t prepN[MAX_DEVICES];
+static const uint8_t PREP_MAX = 20;
+static const uint32_t PREP_SLOW_MS = 600000;
+static const uint32_t ST_ASK_MS = 3000;  // 첫 신호 때 보낸 위치 조회의 답을 기다려 보는 시간 (나갈 때 신호가 약했던 외출만)
 static bool fastTick = false;  // 귀가 확인을 기다리는 중: tick을 자주 돌려 응답이 오자마자 연다
 
 static const char* devName(int slot) { return Store::devices()[slot].name; }
@@ -113,6 +119,7 @@ static void setStV(int slot, St s, bool log, const char* fmt, va_list ap) {
   r.pend = false;
   if (s != St::Home) r.stWait = false;
   if (s == St::Away && r.st != St::Away) {
+    prepN[slot] = 0;
     r.tagRej = 0;
     r.tagNotified = false;
   }
@@ -225,11 +232,11 @@ static bool awayMatches(const Rt& r, const Net::Pres& p, uint32_t now) {
   return true;
 }
 
-// 위치 조회 주기 (초). SmartThings API 호출 한도를 아끼려고 판단에 필요한 때만 자주 부른다.
-// 귀가 후 '집' 대기와 귀가 근거를 기다리는 동안 10초, 미감지 처음 PRES_FAST_FOR_SEC 동안 PRES_POLL_FAST_SEC, 그 뒤 PRES_POLL_UNSEEN_SEC,
+// 위치 조회 주기 (초). SmartThings API 호출 한도를 아끼려고 판단에 필요한 때만 자주 부른다. 외출 중 신호가 잡히면 prepArrival이 따로 당긴다.
+// 귀가 후 '집' 대기와 귀가 근거를 기다리는 동안(PREP_MAX까지) 10초, 미감지 처음 PRES_FAST_FOR_SEC 동안 PRES_POLL_FAST_SEC, 그 뒤 PRES_POLL_UNSEEN_SEC,
 // 집·외출 확정 상태는 화면 표시용이라 PRES_POLL_SLOW_SEC
 static uint32_t presItvSec(const Rt& r, uint32_t now) {
-  if (r.stWait || r.pend) return ST_WAIT_POLL_SEC;
+  if (r.stWait || (r.pend && prepN[&r - R] < PREP_MAX)) return ST_WAIT_POLL_SEC;
   if (r.st == St::Unseen) return now - r.stSinceMs < PRES_FAST_FOR_SEC * 1000UL ? PRES_POLL_FAST_SEC : PRES_POLL_UNSEEN_SEC;
   return PRES_POLL_SLOW_SEC;
 }
@@ -530,9 +537,9 @@ static bool inActiveHours(const Params& P) {
 }
 
 static uint32_t awaySecAt(const Rt& r, uint32_t ms) {
-  // 큐에 먼저 들어온 감지가 수동 전환보다 늦게 처리될 수 있으므로 음수는 0으로
-  int32_t d = (int32_t)(ms - r.awaySinceMs);
-  return d > 0 ? (uint32_t)d / 1000 : 0;
+  // 큐에 먼저 들어온 감지가 수동 전환보다 늦게 처리될 수 있으므로 조금 앞선 것은 0으로 (긴 여행이 음수로 보이지 않게 부호 없이 센다)
+  uint32_t d = ms - r.awaySinceMs;
+  return d > 0xFFFFFFFF - 60000 ? 0 : d / 1000;
 }
 
 static uint32_t lastArriveMs = 0;  // 방금(Approach::WIN_MS 안) 귀가한 폰이 있으면 그 시각 (0 = 없음, tick에서 지운다)
@@ -575,18 +582,24 @@ static void prepArrival(int slot, const Params& P) {
   prepAtMs[slot] = nz(now);
   Net::prepareArrival();
   if (!hasPres(slot)) return;
+  if (prepN[slot] < PREP_MAX) prepN[slot]++;
+  else if (now - Net::pres(slot).tryMs < PREP_SLOW_MS) return;
   presNextMs[slot] = now;  // 위치는 귀가 근거로도 쓰므로 모든 폰을 조회한다
   fastTick = true;
 }
 
-// 귀가 근거를 모은다 (Approach.h). 같이 외출한 폰은 지금 외출 중이거나 방금 귀가한 폰만 센다
+// 귀가 근거를 모은다 (Approach.h). 같이 외출한 폰은 지금 외출 중이거나 방금 귀가한 폰만 센다.
+// 문을 연 뒤 다시 열지 않는 동안(cooldown)에는 한 번만 잡혀도 귀가로 본다. 그래야 그 뒤에 다시 열리지 않는다
 static Approach::Out judgeArrival(int slot, const Rt& r, uint32_t now, const Params& P) {
   Approach::Ctx c = {P.arriveRssi, P.confirmCount, false, false, false};
-  c.pal = lastArriveMs != 0;
+  c.pal = lastArriveMs || (lastUnlockReqMs && now - lastUnlockReqMs < P.cooldownSec * 1000UL);
   const Device* D = Store::devices();
-  for (int i = 0; i < MAX_DEVICES && !c.pal; i++)
-    c.pal = i != slot && D[i].used && D[i].enabled && R[i].st == St::Away && !Approach::lingering(R[i].ap, now) &&
-            Approach::recent(R[i].ap, now, P.arriveRssi);  // 근처에 머물던 폰은 같이 오는 것으로 보지 않는다
+  for (int i = 0; i < MAX_DEVICES && !c.pal; i++) {
+    if (i == slot || !D[i].used || !D[i].enabled) continue;
+    if (R[i].stWait) c.pal = now - R[i].stWaitMs <= Approach::WIN_MS;  // 귀가로 보고 '집'을 기다리는 폰
+    else if (R[i].st == St::Away)  // 근처에 머물던 폰은 같이 오는 것으로 보지 않는다
+      c.pal = !Approach::lingering(R[i].ap, now) && Approach::recent(R[i].ap, now, P.arriveRssi);
+  }
   if (hasPres(slot) && r.ap.n) {
     Net::Pres p = Net::pres(slot);
     bool fresh = p.okMs && (int32_t)(now - p.okMs) <= (int32_t)ST_HOME_FRESH_MS;
@@ -597,7 +610,9 @@ static Approach::Out judgeArrival(int slot, const Rt& r, uint32_t now, const Par
     } else if (r.awayExact) {
       // 비컨 키 없는 폰은 어차피 '집'이 돼야 열리므로 머무는지만 본다
       bool waitsHome = P.requireStHome && !D[slot].hasBkey;
-      c.suspect = Approach::lingering(r.ap, now) || (fresh && p.val == 0 && !waitsHome);
+      // 방금 물어본 답이 아직이면 잠깐은 마지막으로 받은 값으로 본다 (답이 '집'이면 pendTick이 바로 연다)
+      bool asking = now - r.ap.firstMs < ST_ASK_MS;
+      c.suspect = Approach::lingering(r.ap, now) || (p.val == 0 && (fresh || asking) && !waitsHome);
     }
   }
   return Approach::judge(r.ap, now, c);
@@ -636,16 +651,26 @@ static void handleArrival(int slot, Rt& r, const Ble::Det& d, const Params& P) {
   Approach::Out o = judgeArrival(slot, r, d.ms, P);
   if (o.by != Approach::By::None) {
     arrived(slot, r, d, P, o);
-  } else if (o.suspect && Approach::staying(r.ap, d.ms)) {
-    // 현관으로 나간 흔적이 없는데 신호가 오래 들락거림: 집 안의 폰을 외출로 잘못 본 것. 재실로 되돌려 나중에라도 열리지 않게 한다
-    epStart(slot, r, d, true, "stay", false, false, awaySecAt(r, d.ms));
-    setSt(slot, St::Home, "신호가 %lu분째 들락거림 — 외출이 아니라 집에 있던 것으로 보고 열지 않음",
-          (unsigned long)((d.ms - r.ap.firstMs) / 60000));
   } else if (d.rssi >= P.arriveRssi && !r.pend) {
     r.pend = true;  // 근거가 하나 더 모이기를 기다린다 (pendTick)
     r.pendDet = d;
     fastTick = true;
+    uint32_t at = millis() + ST_WAIT_POLL_SEC * 1000;
+    if (prepN[slot] < PREP_MAX && (int32_t)(presNextMs[slot] - at) > 0) presNextMs[slot] = at;
   }
+}
+
+// 현관으로 나간 흔적이 없는데 신호가 오래 들락거리는 폰: 집 안의 폰을 외출로 잘못 본 것. 재실로 되돌려 나중에라도 열리지 않게 한다
+static void stayTick(int slot, Rt& r, const Params& P, uint32_t now) {
+  if (!Approach::staying(r.ap, now) || !judgeArrival(slot, r, now, P).suspect) return;
+  Ble::Det d{};
+  d.slot = slot;
+  d.ms = now;
+  d.rssi = r.lastRssi;
+  epStart(slot, r, d, true, "stay", false, false, awaySecAt(r, now));
+  rememberAddr(r, r.lastAddr);
+  setSt(slot, St::Home, "신호가 %lu분째 들락거림 — 외출이 아니라 집에 있던 것으로 보고 열지 않음",
+        (unsigned long)((now - r.ap.firstMs) / 60000));
 }
 
 // 기준을 넘은 신호가 있는데 근거가 모자란 폰: SmartThings 응답이나 다른 폰 신호가 오면 바로 귀가로 확정하고,
@@ -884,7 +909,7 @@ void tick() {
     if (!D[slot].used || !D[slot].enabled) continue;
     Rt& r = R[slot];
 
-    if (r.st == St::Home && now - r.lastSeenMs > P.absentSec * 1000UL) {
+    if (r.st == St::Home && !r.stWait && now - r.lastSeenMs > P.absentSec * 1000UL) {  // '집'을 기다리는 중이면 그 결과가 난 뒤에
       r.lastExitPeak = peak(r, r.lastSeenMs / 1000, P.exitWindowSec);
       r.awaySinceMs = r.lastSeenMs;
       r.awayExact = true;
@@ -905,6 +930,7 @@ void tick() {
       }
     }
     if (r.st == St::Away && r.pend) pendTick(slot, r, P, now);
+    if (r.st == St::Away && !r.pend) stayTick(slot, r, P, now);
     if (r.stWait) {
       if (stHomeFresh(slot, r.stWaitMs)) {
         r.stWait = false;
@@ -938,6 +964,7 @@ static void resetRt(int slot) {
   presNextMs[slot] = 0;
   restored[slot] = false;
   prepAtMs[slot] = 0;
+  prepN[slot] = 0;
   apOut[slot] = Approach::Out();
   Net::presReset(slot);
 }
@@ -957,6 +984,7 @@ bool forceState(int slot, bool away) {
     setSt(slot, St::Away, "수동으로 외출 설정 (귀가하면 문 열기)");
     traceAway(slot, R[slot], "manual");
   } else {
+    R[slot].stWait = false;  // '집'이 되면 열려고 기다리던 것도 그만둔다
     setSt(slot, St::Home, "수동으로 재실 설정");
   }
   return true;

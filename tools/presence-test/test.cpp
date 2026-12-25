@@ -139,6 +139,62 @@ static const std::vector<Test> T = {
          OK(unlocks.size() == 1); OK(state(1) == St::Home);
        }
      }},
+    {"나갈 때 신호가 약하고 외출 중 두 번 스친 뒤 귀가: 첫 신호를 '집에 있던 것'으로 보지 않는다", [](uint64_t s) {
+       for (int gap : {150, 1200}) {
+         reset(s += 20000000); phone(0, "폰 A", true, true); leave(0, -88, 3600000, Ble::TAG_OK, true);
+         det(0, -97, Ble::TAG_OK, true); run(gap * 1000); det(0, -97, Ble::TAG_OK, true); setSt(0, 1); run(180000);
+         mark(); for (int i = 0; i < 4; i++) { det(0, -60 + i, Ble::TAG_OK, true); run(1500); }
+         OK(unlocks.size() == 1); OK(openedAt() <= 3.1); OK(count("\"stay\"") == 0);
+       }
+     }},
+    {"집 안의 폰을 외출로 잘못 봤을 때: SmartThings 답이 오기 전의 신호 두 번으로도 안 연다", [](uint64_t s) {
+       for (int fail = 0; fail < 2; fail++) {
+         reset(s += 20000000); phone(0, "폰 A", true, true); leave(0, -88, 3600000, Ble::TAG_OK, true); stLatency = 1500;
+         st[0].fail = fail;
+         det(0, -94, Ble::TAG_OK, true); run(1000); det(0, -89, Ble::TAG_OK, true); run(fail ? 1000 : 60000);
+         OK(unlocks.empty()); OK(state(0) == St::Away);
+         stLatency = 400;
+       }
+     }},
+    {"신호가 귀가로 이어지지 않고 계속 잡혀도 SmartThings를 너무 자주 부르지 않는다", [](uint64_t s) {
+       struct { int rssi, gap, tag; } c[] = {{-70, 5000, Ble::TAG_NONE}, {-93, 5000, Ble::TAG_OK}, {-89, 13000, Ble::TAG_OK}};
+       for (auto& x : c) {
+         reset(s += 40000000); phone(0, "폰 A", true, true); leave(0, -70, 3600000, Ble::TAG_OK, true);
+         int before = stCalls;
+         for (int t = 0; t < 6 * 3600000; t += x.gap) { det(0, x.rssi, x.tag, x.tag == Ble::TAG_OK); run(x.gap); }
+         OK(unlocks.empty()); OK(state(0) == St::Away); OK(stCalls - before < 160);  // 처음 15분 + 10분마다
+       }
+     }},
+    {"비컨 키 없는 폰: '집'을 기다리는 동안 신호가 끊겨도 결과를 남긴다", [](uint64_t s) {
+       reset(s); phone(0, "폰 A"); leave(0, -70);
+       det(0, -80); run(500); det(0, -80); run(400000); OK(unlocks.empty()); OK(count("st_wait") == 1); OK(notes.size() == 1);
+       reset(s + 20000000); Store::params().absentSec = 120; phone(0, "폰 A"); leave(0, -70);
+       det(0, -80); run(500); det(0, -80); run(200000); setSt(0, 1); run(11000); OK(unlocks.size() == 1);
+     }},
+    {"'집'을 기다리는 중에 수동으로 재실을 누르면 열지 않는다", [](uint64_t s) {
+       reset(s); phone(0, "폰 A"); leave(0, -70);
+       det(0, -80); run(500); det(0, -80); run(5000); OK(Presence::rt(0).stWait); Presence::forceState(0, false);
+       setSt(0, 1); run(60000); OK(unlocks.empty()); OK(state(0) == St::Home);
+     }},
+    {"문을 연 뒤 다시 열지 않는 동안 온 사람의 신호 한 번도 귀가로 센다", [](uint64_t s) {
+       reset(s); phone(0, "폰 A", true, true); phone(1, "폰 B", false, true);
+       det(1, -60, Ble::TAG_OK, true); leave(0, -70, 3600000, Ble::TAG_OK, true); OK(state(1) == St::Away);
+       det(0, -90, Ble::TAG_OK, true); run(1000); det(0, -88, Ble::TAG_OK, true); run(13500); OK(unlocks.size() == 1);
+       det(1, -88, Ble::TAG_OK, true); run(17000); det(1, -85, Ble::TAG_OK, true); run(2000); det(1, -80, Ble::TAG_OK, true); run(1000);
+       OK(unlocks.size() == 1); OK(state(1) == St::Home);
+     }},
+    {"'집'을 기다리는 폰도 같이 온 폰으로 센다", [](uint64_t s) {
+       reset(s); phone(0, "폰 A"); phone(1, "폰 B", false, true);
+       det(1, -60, Ble::TAG_OK, true); leave(0, -70); OK(state(1) == St::Away);
+       det(0, -85); run(500); det(0, -85); run(2000); OK(Presence::rt(0).stWait); OK(unlocks.empty());
+       det(1, -85, Ble::TAG_OK, true); run(100); OK(unlocks.size() == 1);
+     }},
+    {"25일 넘게 비운 뒤 돌아와도 연다", [](uint64_t s) {
+       reset(s); phone(0, "폰 A", true, true); leave(0, -70, 3600000, Ble::TAG_OK, true);
+       for (int i = 0; i < 26 * 24; i++) { clockMs += 3590000; run(10000); }
+       det(0, -90, Ble::TAG_OK, true); run(1000); det(0, -88, Ble::TAG_OK, true); run(100);
+       OK(unlocks.size() == 1);
+     }},
     {"확인 횟수 3: 12초 안에 신호 3번", [](uint64_t s) {
        reset(s); Store::params().confirmCount = 3; phone(0, "폰 A", true, true); leave(0, -70, 3600000, Ble::TAG_OK, true);
        setSt(0, 1); run(90000);

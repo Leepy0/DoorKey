@@ -31,7 +31,10 @@ bool lingering(const Track& t, uint32_t now) {
 }
 
 bool staying(const Track& t, uint32_t now) {
-  return lingering(t, now) && now - t.firstMs > STAY_MS && (t.visits >= STAY_VISITS || now - t.visitMs > STAY_MS);
+  if (!lingering(t, now) || now - t.firstMs <= STAY_MS) return false;
+  // 들락거림은 묶음이 끝난 뒤에 센다. 막 시작한 묶음은 지금 귀가하는 신호일 수 있다
+  bool ended = now - t.at(t.n - 1).ms > LINGER_MS;
+  return ended ? t.visits >= STAY_VISITS : now - t.visitMs > STAY_MS;
 }
 
 bool recent(const Track& t, uint32_t now, int arrive) {
