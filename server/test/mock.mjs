@@ -2,6 +2,7 @@
 import http from "node:http";
 const sizes = {};
 let washer = "stop";
+let dryer = "stop";
 let pres = "present";
 const sw = { d1: "on", d3: "off", d6: "on" };
 const AIR = { a1: { carbonDioxideMeasurement: { carbonDioxide: { value: 800 } }, relativeHumidityMeasurement: { humidity: { value: 76 } }, fineDustSensor: { fineDustLevel: { value: 12 } }, temperatureMeasurement: { temperature: { value: 22.5 } } }, h1: { relativeHumidityMeasurement: { humidity: { value: 66.8 } }, temperatureMeasurement: { temperature: { value: 23.9 } } } };
@@ -28,7 +29,7 @@ http.createServer((req, res) => {
     if (u.pathname === "/v1/devices") {
       const inc = u.searchParams.get("includeStatus") === "true";
       const mk = (id, label, caps, roomId = "r1") => ({ deviceId: id, label, locationId: "L1", roomId, components: [{ id: "main", capabilities: caps.map((c) => (inc && c === "switch" && sw[id] ? { id: c, status: { switch: { value: sw[id] } } } : inc && AIR[id]?.[c] ? { id: c, status: AIR[id][c] } : { id: c })) }] });
-      res.end(JSON.stringify({ items: [mk("p1", "평영 폰", ["presenceSensor", "occupancySensor"]), mk("p2", "와이프 폰", ["presenceSensor"]), mk("a1", "에어모니터", ["carbonDioxideMeasurement", "relativeHumidityMeasurement", "fineDustSensor", "temperatureMeasurement"]), mk("h1", "온습도센서", ["relativeHumidityMeasurement", "temperatureMeasurement", "battery"], "r3"), mk("d1", "복도등", ["switch"]), mk("d2", "도어락 스위치", ["switch"]), mk("d3", "로윤 히터", ["switch", "powerMeter"]), mk("d4", "커튼", ["windowShade"]), mk("d5", "커튼", ["windowShade"], "r2"), mk("d6", "거실 에어컨", ["switch", "airConditionerMode", "thermostatCoolingSetpoint"]), mk("f1", "냉장고", ["contactSensor", "refrigeration"]), mk("c1", doorName, ["contactSensor", "battery"]), mk("w1", "세탁기", ["switch", "washerOperatingState"], "r2")] })); return;
+      res.end(JSON.stringify({ items: [mk("p1", "평영 폰", ["presenceSensor", "occupancySensor"]), mk("p2", "와이프 폰", ["presenceSensor"]), mk("a1", "에어모니터", ["carbonDioxideMeasurement", "relativeHumidityMeasurement", "fineDustSensor", "temperatureMeasurement"]), mk("h1", "온습도센서", ["relativeHumidityMeasurement", "temperatureMeasurement", "battery"], "r3"), mk("d1", "복도등", ["switch"]), mk("d2", "도어락 스위치", ["switch"]), mk("d3", "로윤 히터", ["switch", "powerMeter"]), mk("d4", "커튼", ["windowShade"]), mk("d5", "커튼", ["windowShade"], "r2"), mk("d6", "거실 에어컨", ["switch", "airConditionerMode", "thermostatCoolingSetpoint"]), mk("f1", "냉장고", ["contactSensor", "refrigeration"]), mk("c1", doorName, ["contactSensor", "battery"]), mk("w1", "세탁기", ["switch", "washerOperatingState"], "r2"), mk("y1", "건조기", ["switch", "dryerOperatingState"], "r2")] })); return;
     }
     if (u.pathname === "/setdoor") { opens = (u.searchParams.get("t") || "").split(",").filter(Boolean).map(Number); slow = +(u.searchParams.get("slow") || 0); doorName = u.searchParams.get("name") || doorName; res.end("ok"); return; }
     if (u.pathname === "/v1/locations") { res.end(JSON.stringify({ items: [{ locationId: "L1" }] })); return; }
@@ -50,6 +51,8 @@ http.createServer((req, res) => {
     if (u.pathname === "/v1/devices/a1/status") { res.end(JSON.stringify({ components: { main: { carbonDioxideMeasurement: { carbonDioxide: { value: 1650, unit: "ppm" } }, relativeHumidityMeasurement: { humidity: { value: 28 } }, fineDustSensor: { fineDustLevel: { value: 12 } }, temperatureMeasurement: { temperature: { value: 22.5 } } } } })); return; }
     if (u.pathname === "/v1/scenes") { res.end(JSON.stringify({ items: [{ sceneId: "s1", sceneName: "취침" }, { sceneId: "s2", sceneName: "귀가 모드" }] })); return; }
     if (/^\/v1\/scenes\/s\d\/execute$/.test(u.pathname)) { res.end(JSON.stringify({ status: "success" })); return; }
+    if (u.pathname === "/sety") { dryer = u.searchParams.get("m"); res.end("ok"); return; }
+    if (u.pathname === "/v1/devices/y1/status") { res.end(JSON.stringify({ components: { main: { dryerOperatingState: { machineState: { value: dryer }, dryerJobState: { value: dryer === "run" ? "drying" : "none" } } } } })); return; }
     if (u.pathname === "/setw") { washer = u.searchParams.get("m"); res.end("ok"); return; }
     if (u.pathname === "/v1/devices/w1/status") {
       const st = washer === "open" ? "stop" : washer === "wrinkle" ? "run" : washer;

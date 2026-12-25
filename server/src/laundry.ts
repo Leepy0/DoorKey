@@ -2,6 +2,7 @@
 //   대기 중 10분마다, 도는 중 3분마다(완료 예정 시각을 알면 그때 맞춰) 조회
 //   끝나면 바로 알림(소리) → 꺼내지 않으면 15분 뒤, 그다음 30분마다 다시 알림(최대 4번)
 //   23~07시는 다시 알림 보류, 12시간 지나면 포기. '꺼냈어요' 버튼·문 열림·다시 시작하면 멈춤
+//   세탁기가 끝난 뒤 건조기가 돌기 시작하면 세탁물을 꺼낸 것으로 본다 (사용자 지정 12-25)
 import { type Env, kstHour, now } from "./env";
 import { addEvent, kvGet, kvPut } from "./store";
 import { broadcast } from "./telegram";
@@ -28,6 +29,28 @@ type St = {
 };
 
 const KIND_CAPS = ["washerOperatingState", "dryerOperatingState"];
+// 건조기 시작 뒤 이 안에 세탁기 완료가 늦게 잡혀도 꺼낸 것으로 봄 (조회 간격 여유)
+const DRYER_GRACE = 20 * 60;
+
+type D = { id: string; name: string; caps: string[] };
+const isWasher = (d: D) => d.caps.includes("washerOperatingState");
+const isDryer = (d: D) => d.caps.includes("dryerOperatingState") && !isWasher(d) && !/에어\s*드레서|스타일러|드레서/.test(d.name);
+
+// 건조기가 시작됨 → 끝나 있던 세탁기는 꺼낸 것으로 처리 (알림 없이)
+async function washersOut(env: Env, devs: D[], dryer: D, t: number): Promise<void> {
+  await kvPut(env.DB, "dryer_start", String(t), 86400);
+  for (const w of devs.filter(isWasher)) {
+    const key = `ldr:${w.id}`;
+    const raw = await kvGet(env.DB, key);
+    if (!raw) continue;
+    const ws: St = JSON.parse(raw);
+    if (ws.phase !== "done") continue;
+    ws.phase = "idle";
+    ws.remindAt = undefined;
+    await kvPut(env.DB, key, JSON.stringify(ws), 7 * 86400);
+    await addEvent(env.DB, "laundry", { name: w.name, ev: "dryer_start", dryer: dryer.name });
+  }
+}
 
 export async function laundryTick(env: Env): Promise<void> {
   try {
@@ -115,6 +138,7 @@ async function tick(env: Env): Promise<void> {
           if (st.phase === "done") await addEvent(env.DB, "laundry", { name: d.name, ev: "restart" });
           if (st.phase !== "run") {
             await addEvent(env.DB, "laundry", { name: d.name, ev: "start", job });
+            if (isDryer(d)) await washersOut(env, devs, d, t);
             // 구김 방지 자동 켜기 (스마트 컨트롤이 켜져 있을 때만 명령이 먹음)
             if (wp?.dryerWrinklePrevent?.value === "off" && remoteOk) {
               const c = await stGet(env, `/v1/devices/${d.id}/commands`, { commands: [{ component: "main", capability: "custom.dryerWrinklePrevent", command: "setDryerWrinklePrevent", arguments: ["on"] }] });
@@ -128,7 +152,13 @@ async function tick(env: Env): Promise<void> {
           const target = !isNaN(comp) ? Math.floor(comp / 1000) + 60 - t : RUN_POLL;
           st.next = t + Math.min(Math.max(target, RUN_POLL), 900);
         } else {
-          if (st.phase === "run") {
+          const ds = Number((await kvGet(env.DB, "dryer_start")) || 0);
+          if (st.phase === "run" && isWasher(d) && ds && t - ds < DRYER_GRACE) {
+            // 세탁기 완료가 늦게 잡혔는데 건조기가 이미 돌고 있음 = 이미 꺼냄
+            st.phase = "idle";
+            st.remindAt = undefined;
+            await addEvent(env.DB, "laundry", { name: d.name, ev: "done_after_dryer", job: st.job });
+          } else if (st.phase === "run") {
             await notifyDone(env, d, st, t, "");
           } else if (st.phase === "done" && st.wrinkle && t - (st.doneAt ?? t) < WRINKLE_MAX) {
             // 구김 방지가 시간 전에 멈춤 = 문을 열었음
