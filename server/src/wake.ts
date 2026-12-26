@@ -6,6 +6,7 @@ import { type Env, kstHour, now } from "./env";
 import { isAppliance } from "./door";
 import { addEvent, kvGet, kvPut } from "./store";
 import { deviceList, stGet, type Dev } from "./st";
+import { everyoneAway } from "./away";
 
 const WAKE_FROM = 5;
 const WAKE_LATEST = 10;
@@ -26,6 +27,12 @@ function todayAt(t: number, h: number): number {
   return Math.floor(k.getTime() / 1000) - 9 * 3600;
 }
 const dayKey = (t: number) => new Date((t + 9 * 3600) * 1000).toISOString().slice(0, 10);
+
+// 지금 알림을 미뤄야 하는 이유: 모두 외출 중(사용자 지정 12-26) / 밤·기상 전 / 없음
+export async function holdReason(env: Env): Promise<"away" | "night" | null> {
+  if (await everyoneAway(env)) return "away";
+  return (await mayNotify(env)) ? null : "night";
+}
 
 // 지금 알림을 보내도 되는가 (23~05시는 늘 보류, 05~10시는 기상 감지 전까지 보류)
 export async function mayNotify(env: Env): Promise<boolean> {

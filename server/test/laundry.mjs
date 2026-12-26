@@ -54,12 +54,12 @@ globalThis.fetch = async (url, init) => {
 };
 
 // start: KST 시각 문자열, minutes 동안 1분씩
-async function run(name, { start, minutes, sw = {}, noTs = false, events = [] }, check) {
+async function run(name, { start, minutes, sw = {}, noTs = false, away = false, events = [] }, check) {
   const T0 = Date.parse(start + "+09:00");
   clock = T0;
   sent = [];
   sentAt = [];
-  st = { w: "run", y: "stop", sw, noTs, calls: 0 };
+  st = { w: "run", y: "stop", sw, noTs, away, calls: 0 };
   const env = { DB: d1(), TG_TOKEN: "T", TG_CHAT_ID: "1", ST_CLIENT_ID: "x", ST_CLIENT_SECRET: "y" };
   await env.DB.prepare("INSERT INTO kv (k,v,exp) VALUES (?,?,NULL)").bind("st_tokens", JSON.stringify({ access: "a", refresh: "r", exp: T0 / 1000 + 1e6 })).run();
   const ev = events.map(([m, f]) => ({ t: T0 + m * MIN, f })).sort((a, b) => a.t - b.t);
@@ -70,6 +70,10 @@ async function run(name, { start, minutes, sw = {}, noTs = false, events = [] },
       ev.shift().f(st, clock);
     }
     clock = tick;
+    // awayTick이 적는 폰 위치 (모두 외출 = not present)
+    const pv = st.away ? "not present" : "present";
+    await env.DB.prepare("INSERT OR REPLACE INTO kv (k,v,exp) VALUES (?,?,NULL)").bind("presence", JSON.stringify({ 폰1: pv, 폰2: pv })).run();
+    await env.DB.prepare("INSERT OR REPLACE INTO kv (k,v,exp) VALUES (?,?,NULL)").bind("presence_ts", String(Math.floor(clock / 1000))).run();
     await laundryTick(env);
   }
   try {
@@ -115,3 +119,19 @@ await run("새벽에 끝난 세탁기 → 아침에 건조기 시작하면 알�
   start: "2026-12-26T00:50:00", minutes: 400,
   events: [[7, done], [300, (s) => (s.y = "run")]],
 }, (s) => assert.ok(!has(s, /세탁기/), "세탁기 알림 없어야 함"));
+
+const leave = (s) => (s.away = true);
+const home = (s) => (s.away = false);
+await run("외출 중에 끝남 → 조용, 귀가하면 한 번 알림", { start: "2026-12-26T10:30:00", minutes: 200, away: true, events: [[16, done], [150, home]] }, (s, at) => {
+  assert.match(s[0] ?? "", /외출 중에 끝났어요/);
+  const d = (at[0] - kstAt("2026-12-26T13:00:00")) / MIN;
+  assert.ok(d >= 0 && d <= 3, `첫 알림이 귀가 ${d}분 뒤`);
+});
+await run("다시 알림 도중 외출 → 멈춤, 귀가하면 이어서 알림", { start: "2026-12-26T10:40:00", minutes: 200, events: [[6, done], [30, leave], [140, home]] }, (s, at) => {
+  assert.match(s[0], /끝났어요 \(/);
+  assert.match(s[1], /\(1\/4\)/);
+  const gone = at.filter((x) => x > kstAt("2026-12-26T11:10:00") && x < kstAt("2026-12-26T13:00:00"));
+  assert.equal(gone.length, 0, "외출 중 알림 없어야 함");
+  assert.match(s[2] ?? "", /끝난 지 2시간 \d+분 됐어요/);
+});
+await run("외출 중에 끝나고 귀가 전에 건조기 시작(원격) → 알림 없음", { start: "2026-12-26T10:30:00", minutes: 200, away: true, events: [[16, done], [60, (s) => (s.y = "run")], [150, home]] }, (s) => assert.ok(!has(s, /세탁기/)));

@@ -2,12 +2,13 @@
 //   대기 중 10분마다, 도는 중 3분마다(완료 예정 시각을 알면 그때 맞춰) 조회
 //   끝나면 바로 알림(소리) → 꺼내지 않으면 15분 뒤, 그다음 30분마다 다시 알림(최대 4번)
 //   23시~기상 전에는 완료 알림·다시 알림 모두 보류 → 일어난 뒤(wake.ts) 아직 안 꺼냈으면 그때 한 번 알림 (사용자 지정 12-26), 12시간 지나면 포기. '꺼냈어요' 버튼·문 열림·다시 시작하면 멈춤
+//   모두 외출 중에도 보류 → 누가 귀가하면 아직 안 꺼낸 것만 그때 한 번 알림 (사용자 지정 12-26)
 //   세탁기가 끝난 뒤 건조기가 돌기 시작하면 세탁물을 꺼낸 것으로 본다 (사용자 지정 12-25)
 import { type Env, now } from "./env";
 import { addEvent, kvGet, kvPut } from "./store";
 import { broadcast } from "./telegram";
 import { deviceList, fmtKst, stGet } from "./st";
-import { mayNotify, nextCheck } from "./wake";
+import { holdReason, nextCheck } from "./wake";
 
 const IDLE_POLL = 600;
 const RUN_POLL = 180;
@@ -26,7 +27,9 @@ type St = {
   remindAt?: number; // 다음 다시 알림 시각
   job?: string;
   wrinkle?: boolean; // 완료 뒤 구김 방지 동작을 봤음
-  quiet?: boolean; // 밤에 끝나서 완료 알림을 아직 안 보냄
+  quiet?: boolean; // 보류 중이라 알림을 아직 안 보냄
+  why?: "away" | "night"; // 보류 이유
+  heldDone?: boolean; // 완료 알림부터 보류됨
   sig?: string; // 진단용 마지막 상태
 };
 
@@ -79,18 +82,27 @@ async function tick(env: Env): Promise<void> {
 
     // 다시 알림 (조회 없이 시각만 보고)
     if (st.phase === "done" && st.remindAt && t >= st.remindAt) {
-      if (t - (st.doneAt ?? t) > GIVE_UP || (st.reminded ?? 0) >= MAX_REMIND) {
+      const why = await holdReason(env);
+      if (t - (st.doneAt ?? t) > (st.quiet ? 2 * GIVE_UP : GIVE_UP) || (st.reminded ?? 0) >= MAX_REMIND) {
         st.phase = "idle";
         st.remindAt = undefined;
         await addEvent(env.DB, "laundry", { name: d.name, ev: "give_up" });
-      } else if (!(await mayNotify(env))) {
+      } else if (why) {
+        // 보류: 다시 알림 도중 외출·밤이 되어도 여기서 멈춤
+        if (!st.quiet) {
+          st.quiet = true;
+          st.why = why;
+          st.heldDone = false;
+        }
         st.remindAt = nextCheck(t);
       } else {
         const mins = Math.round((t - (st.doneAt ?? t)) / 60);
         if (st.quiet) {
-          // 밤사이 끝난 것: 아침 첫 알림 (다시 알림 횟수에는 안 셈)
+          // 보류가 풀림(기상·귀가): 한 번 알림 (다시 알림 횟수에는 안 셈)
           st.quiet = false;
-          await broadcast(env, `🧺 ${d.name} 밤사이 끝났어요 (${fmtKst(new Date((st.doneAt ?? t) * 1000).toISOString()).replace(" KST", "")}). 꺼내 주세요`, outButton(d.id));
+          const at = fmtKst(new Date((st.doneAt ?? t) * 1000).toISOString()).replace(" KST", "");
+          const head = !st.heldDone ? `끝난 지 ${dur(mins)} 됐어요. 아직 안 꺼냈나요?` : st.why === "away" ? `외출 중에 끝났어요 (${at}). 꺼내 주세요` : `밤사이 끝났어요 (${at}). 꺼내 주세요`;
+          await broadcast(env, `🧺 ${d.name} ${head}`, outButton(d.id));
         } else {
           st.reminded = (st.reminded ?? 0) + 1;
           await broadcast(env, `🧺 ${d.name} 끝난 지 ${mins}분 됐어요. 아직 안 꺼냈나요? (${st.reminded}/${MAX_REMIND})`, outButton(d.id));
@@ -194,9 +206,12 @@ async function notifyDone(env: Env, d: { id: string; name: string }, st: St, t: 
   st.reminded = 0;
   st.wrinkle = false;
   st.remindAt = t + FIRST_REMIND;
-  if (!(await mayNotify(env))) {
-    // 밤·기상 전에는 알리지 않음: 일어난 뒤 아직 안 꺼냈으면 그때 알림
+  const why = await holdReason(env);
+  if (why) {
+    // 밤·기상 전, 모두 외출 중에는 알리지 않음: 일어나거나 귀가한 뒤 아직 안 꺼냈으면 그때 알림
     st.quiet = true;
+    st.why = why;
+    st.heldDone = true;
     st.remindAt = nextCheck(t);
     await addEvent(env.DB, "laundry", { name: d.name, ev: "done", job: st.job, note, quiet: true });
     return;
@@ -219,6 +234,8 @@ export async function laundryOut(env: Env, id: string): Promise<boolean> {
   await addEvent(env.DB, "laundry", { id, ev: "out_button" });
   return true;
 }
+
+const dur = (m: number) => (m < 60 ? `${m}분` : `${Math.floor(m / 60)}시간${m % 60 ? ` ${m % 60}분` : ""}`);
 
 const outButton = (id: string) => [[{ text: "꺼냈어요", callback_data: `ld ${id}` }]];
 
