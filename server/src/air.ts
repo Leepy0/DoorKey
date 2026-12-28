@@ -16,7 +16,11 @@ const NO_HUM_ROOM = /욕실|화장실|세탁실|베란다|다용도/;
 const NOT_SENSOR_CAP = /^(washerOperatingState|dryerOperatingState|refrigeration|refrigerationSetpoint|custom\.steamClosetOperatingState|ovenOperatingState|ovenSetpoint|dishwasherOperatingState|samsungce\.kimchiRefrigerator.*|robotCleanerMovement)$/;
 
 export type Air = { co2?: number; hum?: number; pm25?: number; pm10?: number; temp?: number };
-export type Reading = Air & { id: string; dev: string; room: string };
+// 가정용 CO₂ 센서 측정 범위는 보통 400~5000ppm. 그 이상(9999 등)은 센서 오류·한계값으로 보고
+// 환기 알림·리포트·브리핑에서 빼고, 두 번 연속(10분 넘게)이면 '센서 확인' 알림을 따로 보낸다 (12-28)
+export const CO2_BAD = 5000;
+const BAD_COOLDOWN = 24 * 3600;
+export type Reading = Air & { id: string; dev: string; room: string; co2Bad?: number };
 
 const RULES: { key: keyof Air; name: string; high: boolean; on: number; off: number; msg: string }[] = [
   { key: "co2", name: "CO₂", high: true, on: 1500, off: 1000, msg: "CO₂가 높아요 — 창문을 열어 환기해 주세요" },
@@ -49,6 +53,15 @@ export const fmtAir = (a: Air) =>
 
 const hasAny = (a: Air) => Object.values(a).some((v) => v != null);
 
+// 범위를 벗어난 CO₂ 값은 co2에서 빼고 co2Bad로 따로 둔다
+function checked(r: Reading): Reading {
+  if (r.co2 != null && r.co2 >= CO2_BAD) {
+    r.co2Bad = r.co2;
+    delete r.co2;
+  }
+  return r;
+}
+
 // 모든 센서 현재 값
 async function readAll(env: Env): Promise<Reading[]> {
   const l = await deviceList(env);
@@ -65,7 +78,7 @@ async function readAll(env: Env): Promise<Reading[]> {
       const caps: Record<string, any> = {};
       for (const c of main?.capabilities ?? []) if (c.status) caps[c.id] = c.status;
       const a = readAir(caps);
-      if (hasAny(a)) out.push({ id: d.id, dev: d.name, room: d.room, ...a });
+      if (hasAny(a)) out.push(checked({ id: d.id, dev: d.name, room: d.room, ...a }));
     }
   }
   if (!out.length)
@@ -74,7 +87,7 @@ async function readAll(env: Env): Promise<Reading[]> {
       if (h.ok && h.json?.state === "OFFLINE") continue;
       const s = await stGet(env, `/v1/devices/${d.id}/components/main/status`);
       const a = s.ok ? readAir(s.json ?? {}) : {};
-      if (hasAny(a)) out.push({ id: d.id, dev: d.name, room: d.room, ...a });
+      if (hasAny(a)) out.push(checked({ id: d.id, dev: d.name, room: d.room, ...a }));
     }
   return out;
 }
@@ -111,6 +124,22 @@ export async function airTick(env: Env): Promise<void> {
       }
     });
   }
+  // 센서 이상값: 두 번 연속 보이면 한 번 알림 (하루 1번까지), 정상으로 돌아오면 해제
+  const bad: Record<string, { first: number; sent?: number }> = JSON.parse((await kvGet(env.DB, "air_bad")) || "{}");
+  for (const x of list) {
+    if (x.co2Bad == null) {
+      if (bad[x.id] && !bad[x.id].sent) delete bad[x.id];
+      else if (bad[x.id]?.sent && t - bad[x.id].sent! > BAD_COOLDOWN) delete bad[x.id];
+      continue;
+    }
+    const b = (bad[x.id] ??= { first: t });
+    if (t - b.first >= POLL_SEC - 60 && !quiet && !(b.sent && t - b.sent < BAD_COOLDOWN)) {
+      b.sent = t;
+      msgs.push(`- ${where(x)}: CO₂ 값이 ${Math.round(x.co2Bad)}ppm으로 측정 범위를 벗어났어요 — 센서 확인이 필요해요 (전원을 껐다 켜 보세요. 실제로 답답하면 환기도 해 주세요)`);
+      await addEvent(env.DB, "air_bad", { dev: x.dev, room: x.room, co2: x.co2Bad });
+    }
+  }
+  await kvPut(env.DB, "air_bad", JSON.stringify(bad), 7 * 86400);
   await kvPut(env.DB, "air_alert2", JSON.stringify(state), 7 * 86400);
   if (msgs.length) {
     await broadcast(env, msgs.length === 1 ? `🌬 ${msgs[0].slice(2)}` : `🌬 실내 공기\n${msgs.join("\n")}`);
