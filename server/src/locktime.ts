@@ -4,7 +4,7 @@
 import { type Env, kst } from "./env";
 import { describeDoor, doorOpens, findDoorSensor, history, isAppliance, type DoorArrival, type Hist } from "./door";
 import { deviceList, stGet } from "./st";
-import { lastEvents } from "./store";
+import { kvGet, lastEvents } from "./store";
 
 const t3 = (t: number) => {
   if (isNaN(t)) return "?";
@@ -63,5 +63,11 @@ export async function buildLockTime(env: Env): Promise<string> {
         .join("\n")}`,
     );
   L.push("※ 센서는 문짝이 열린 순간을 재요. 도어락이 풀린 뒤 사람이 문을 당기기까지의 시간도 들어가요");
+  // 이 기록은 Drive의 귀가 기록 파일에도 자동으로 들어간다 (drive.ts)
+  if (env.APPS_SCRIPT_URL) {
+    const d = JSON.parse((await kvGet(env.DB, "drv_last")) || "null");
+    const q = JSON.parse((await kvGet(env.DB, "drv_q")) || "[]");
+    L.push(`📁 Drive 기록: ${d ? `${kst(d.ts)}에 마지막 저장` : "아직 저장 전"}${q.length ? ` · 대기 ${q.length}줄` : ""} (doorkey-날짜.jsonl, "src":"bot" 줄)`);
+  }
   return L.join("\n");
 }

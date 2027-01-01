@@ -105,3 +105,29 @@ function safeParse(s: string): any {
     return {};
   }
 }
+
+// 잠깐 쓰는 잠금 (D1 한 줄로 원자적). 얻으면 true
+export async function tryLock(db: D1Database, k: string, ttlSec: number): Promise<boolean> {
+  await db.prepare("DELETE FROM kv WHERE k = ? AND exp IS NOT NULL AND exp < ?").bind(k, now()).run();
+  const r = await db.prepare("INSERT INTO kv (k, v, exp) VALUES (?, '1', ?) ON CONFLICT(k) DO NOTHING").bind(k, now() + ttlSec).run();
+  return (r.meta?.changes ?? 0) > 0;
+}
+
+export async function unlock(db: D1Database, k: string): Promise<void> {
+  await db.prepare("DELETE FROM kv WHERE k = ?").bind(k).run();
+}
+
+// 이 id보다 뒤에 생긴 봇 이벤트 (Drive 기록용)
+export async function eventsAfterId(db: D1Database, id: number, evs: string[], limit = 50): Promise<(StoredEvent & { id: number })[]> {
+  const q = `SELECT id, ts, ev, who, data FROM events WHERE id > ? AND ev IN (${evs.map(() => "?").join(",")}) ORDER BY id LIMIT ?`;
+  const { results } = await db
+    .prepare(q)
+    .bind(id, ...evs, limit)
+    .all<{ id: number; ts: number; ev: string; who: string | null; data: string }>();
+  return results.map((r) => ({ ...r, data: safeParse(r.data) }));
+}
+
+export async function maxEventId(db: D1Database): Promise<number> {
+  const r = await db.prepare("SELECT MAX(id) AS m FROM events").first<{ m: number | null }>();
+  return r?.m ?? 0;
+}
