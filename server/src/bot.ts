@@ -14,6 +14,7 @@ import { prepareScene, runScene, type SceneJob } from "./scene";
 import { airReport } from "./air";
 import { buildLockTime } from "./locktime";
 import { buildLockInfo } from "./lockinfo";
+import { installHeat, listHeat, prepareHeat, removeHeat, type HeatCfg } from "./heat";
 import { fmtStUsage, stUsage } from "./budget";
 
 // 텔레그램 '/' 메뉴. 명령을 추가하면 여기에도 꼭 넣을 것 (test/menu-check.mjs가 배포 전에 검사)
@@ -25,6 +26,7 @@ export const MENU: { command: string; description: string }[] = [
   { command: "air", description: "방마다 공기·온습도 (예: /air 아이방)" },
   { command: "sched", description: "예약 목록·지우기" },
   { command: "scene", description: "SmartThings 장면 실행" },
+  { command: "heat", description: "히터 온도 자동화 (예: /heat 아이방 23 25 22 6)" },
   { command: "st", description: "SmartThings 기기 목록" },
   { command: "report", description: "귀가 기록 요약 (/report 일수)" },
   { command: "locktime", description: "문 열림까지 걸린 시간" },
@@ -57,6 +59,7 @@ const HELP = [
   "/usage 오늘·이번 달 자연어(Claude) 사용 금액, SmartThings 호출 수 (ESP 포함, 70%·90%면 자동 알림)",
   "/sched 예약 목록 (/sched del 번호 로 지우기). 예약은 말로: 30분 뒤 에어컨 꺼줘, 매일 23시 거실 불 꺼줘",
   "/scene [이름] SmartThings 장면 목록 / 실행 (확인 버튼)",
+  "/heat 방 켜는온도 끄는온도 시작 종료  히터 온도 자동화를 SmartThings에 넣기 (예: /heat 아이방 23 25 22 6, 지우기: /heat off 아이방)",
   "/away 지금 켜진 조명·냉난방 점검 + 모두 끄기 (모두 외출하면 자동)",
   "/air [방] [시간] 방마다 공기·온습도 지금 값과 추이 (예: /air 아이방 48)",
   "/locktime 현관문 센서로 잰 문 열림 시간 (읽기만)",
@@ -172,6 +175,18 @@ async function onMessage(env: Env, m: any): Promise<void> {
       else await askSceneConfirm(env, chatId, m.from?.id, p);
       return;
     }
+    case "/heat": {
+      if (!args.length) await reply(env, chatId, await listHeat(env));
+      else if (/^(off|del|삭제|지움|끄기)$/i.test(args[0])) await reply(env, chatId, await removeHeat(env, args.slice(1).join(" ")));
+      else {
+        // 방 이름에 띄어쓰기가 있어도 되게 뒤에서 네 값을 뗀다
+        const [low, high, start, end] = args.slice(-4);
+        const p = args.length < 5 ? "형식: /heat 방 켜는온도 끄는온도 시작 종료 (예: /heat 아이방 23 25 22 6)" : await prepareHeat(env, { room: args.slice(0, -4).join(" "), low, high, start, end });
+        if (typeof p === "string") await reply(env, chatId, p);
+        else await askHeatConfirm(env, chatId, m.from?.id, p);
+      }
+      return;
+    }
     case "/away": {
       const r = await awayCheckNow(env, chatId); // 켜진 게 있으면 버튼과 함께 이미 보냄
       if (!r.includes("사용자에게 보냄)")) await reply(env, chatId, r);
@@ -213,6 +228,7 @@ async function onMessage(env: Env, m: any): Promise<void> {
           chatId,
           askConfirm: (a) => askConfirm(env, chatId, m.from?.id, a),
           askStConfirm: (j) => askStConfirm(env, chatId, m.from?.id, j),
+          askHeatConfirm: (p) => askHeatConfirm(env, chatId, m.from?.id, p),
           askSceneConfirm: (j) => askSceneConfirm(env, chatId, m.from?.id, j),
         },
         t,
@@ -228,6 +244,18 @@ async function askSceneConfirm(env: Env, chatId: string | number, fromId: unknow
   await reply(env, chatId, `장면 '${job.name}'을 실행할까요? (${CONFIRM_TTL}초 안에 눌러 주세요)`, [
     [
       { text: "실행", callback_data: `ok ${nonce}` },
+      { text: "취소", callback_data: `no ${nonce}` },
+    ],
+  ]);
+}
+
+// 읽고 정할 시간이 필요해 10분
+async function askHeatConfirm(env: Env, chatId: string | number, fromId: unknown, p: { cfg: HeatCfg; msg: string }): Promise<void> {
+  const nonce = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
+  await kvPut(env.DB, `confirm:${nonce}`, JSON.stringify({ heat: p.cfg, by: fromId ?? null }), 600);
+  await reply(env, chatId, `${p.msg}\n(10분 안에 눌러 주세요)`, [
+    [
+      { text: "넣기", callback_data: `ok ${nonce}` },
       { text: "취소", callback_data: `no ${nonce}` },
     ],
   ]);
@@ -323,6 +351,11 @@ async function onCallback(env: Env, q: any): Promise<void> {
       if (job.scene) {
         const r = await runScene(env, job.scene as SceneJob);
         answer = r.slice(0, 190);
+        note = `→ ${r}`;
+      }
+      if (job.heat) {
+        const r = await installHeat(env, job.heat as HeatCfg);
+        answer = r.split("\n")[0].slice(0, 190);
         note = `→ ${r}`;
       }
       if (job.st) {

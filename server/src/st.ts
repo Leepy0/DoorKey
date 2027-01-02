@@ -98,17 +98,18 @@ export async function stToken(env: Env): Promise<string | null> {
 
 export const stError = () => refreshError;
 
-export async function stGet(env: Env, path: string, post?: object): Promise<{ ok: boolean; status: number; json?: any; err?: string }> {
+export async function stGet(env: Env, path: string, post?: object, method = post ? "POST" : "GET"): Promise<{ ok: boolean; status: number; json?: any; err?: string }> {
   const tok = await stToken(env);
   if (!tok) return { ok: false, status: 0, err: refreshError };
   const res = await fetch(`${API}${path}`, {
-    method: post ? "POST" : "GET",
+    method,
     headers: { Authorization: `Bearer ${tok}`, Accept: "application/json", ...(post ? { "Content-Type": "application/json" } : {}) },
     body: post ? JSON.stringify(post) : undefined,
   });
   const body = await res.text();
   await countCall(env);
   if (!res.ok) return { ok: false, status: res.status, err: `HTTP ${res.status} ${body.slice(0, 150)}` };
+  if (method === "DELETE") return { ok: true, status: res.status }; // 본문이 비어 있을 수 있음
   try {
     return { ok: true, status: res.status, json: JSON.parse(body) };
   } catch {
@@ -222,7 +223,7 @@ export async function buildStDeviceStatus(env: Env, name: string): Promise<strin
 const label = (d: Dev) => (d.room ? `${d.name}(${d.room})` : d.name);
 
 // 이름(일부)으로 기기 하나 찾기. "커튼#2"처럼 같은 이름 중 몇 번째인지도 받음
-async function findDevice(env: Env, name: string): Promise<Dev | string> {
+export async function findDevice(env: Env, name: string): Promise<Dev | string> {
   const l = await deviceList(env);
   if (!l.items) return `기기 목록 실패 — ${l.err}`;
   const m = name.match(/^(.*?)\s*#(\d+)$/);
@@ -241,6 +242,7 @@ async function findDevice(env: Env, name: string): Promise<Dev | string> {
 // 도어락·잠금 관련은 어떤 경우에도 막는다 (문 열기는 봇으로 안 함)
 const BLOCK_NAME = /도어락|현관|우리집|lock/i;
 const BLOCK_CAP = /lock/i;
+export const blocked = (d: Dev) => BLOCK_NAME.test(d.name) || d.caps.some((c) => BLOCK_CAP.test(c));
 // 켜기 전에 확인 버튼이 필요한 기기 (난방·조리). 끄기는 바로
 const CONFIRM_NAME = /히터|매트|오븐|전기|난로|보일러/;
 const CONFIRM_CAP = /^(ovenMode|ovenOperatingState|ovenSetpoint)$/;
@@ -267,7 +269,7 @@ export type StJob = { id: string; name: string; cap: string; cmd: string; args: 
 export async function stPrepare(env: Env, name: string, cap: string, cmd: string, args: any[]): Promise<{ kind: "err"; msg: string } | { kind: "confirm" | "run"; job: StJob }> {
   const d = await findDevice(env, name);
   if (typeof d === "string") return { kind: "err", msg: d };
-  if (BLOCK_NAME.test(d.name) || d.caps.some((c) => BLOCK_CAP.test(c))) return { kind: "err", msg: `${d.name}: 도어락·잠금 관련 기기는 봇으로 제어하지 않아요 (SmartThings 앱 사용)` };
+  if (blocked(d)) return { kind: "err", msg: `${d.name}: 도어락·잠금 관련 기기는 봇으로 제어하지 않아요 (SmartThings 앱 사용)` };
   const v = ALLOWED[cap]?.[cmd];
   if (!v) return { kind: "err", msg: `허용 안 된 명령 ${cap}.${cmd}. 가능: ${Object.entries(ALLOWED).map(([c, m]) => `${c}(${Object.keys(m).join("/")})`).join(", ")}` };
   if (!d.caps.includes(cap)) return { kind: "err", msg: `${d.name}에는 ${cap} 기능이 없어요. 있는 기능: ${d.caps.join(", ")}` };

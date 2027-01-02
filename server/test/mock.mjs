@@ -9,6 +9,7 @@ const AIR = { a1: { carbonDioxideMeasurement: { carbonDioxide: { value: 800 } },
 // 현관문 센서: /setdoor?t=<epoch ms>,… 로 열린 시각 지정, ?slow=ms 로 응답 지연
 let opens = [];
 let slow = 0;
+let rules = [];
 let doorName = "현관문 센서";
 const log = [];
 http.createServer((req, res) => {
@@ -49,6 +50,9 @@ http.createServer((req, res) => {
     if (u.pathname === "/setp") { pres = u.searchParams.get("v"); res.end("ok"); return; }
     if (/^\/v1\/devices\/p\d\/components\/main\/capabilities\/presenceSensor\/status$/.test(u.pathname)) { res.end(JSON.stringify({ presence: { value: pres } })); return; }
     if (u.pathname === "/v1/devices/a1/status") { res.end(JSON.stringify({ components: { main: { carbonDioxideMeasurement: { carbonDioxide: { value: 1650, unit: "ppm" } }, relativeHumidityMeasurement: { humidity: { value: 28 } }, fineDustSensor: { fineDustLevel: { value: 12 } }, temperatureMeasurement: { temperature: { value: 22.5 } } } } })); return; }
+    if (u.pathname.startsWith("/v1/rules")) { if (req.method === "POST") { const r = { ...JSON.parse(body.toString()), id: "R" + Date.now() + rules.length }; rules.push(r); res.end(JSON.stringify(r)); return; } if (req.method === "DELETE") { rules = rules.filter((r) => r.id !== u.pathname.split("/")[3]); res.end(""); return; } res.end(JSON.stringify({ items: rules })); return; }
+    if (u.pathname === "/v1/devices/a1/components/main/capabilities/temperatureMeasurement/status") { res.end(JSON.stringify(AIR.a1.temperatureMeasurement)); return; }
+    if (u.pathname === "/v1/devices/d3") { res.end(JSON.stringify({ deviceId: "d3", locationId: "L1" })); return; }
     if (u.pathname === "/v1/scenes") { res.end(JSON.stringify({ items: [{ sceneId: "s1", sceneName: "취침" }, { sceneId: "s2", sceneName: "귀가 모드" }] })); return; }
     if (/^\/v1\/scenes\/s\d\/execute$/.test(u.pathname)) { res.end(JSON.stringify({ status: "success" })); return; }
     if (u.pathname === "/sety") { dryer = u.searchParams.get("m"); res.end("ok"); return; }

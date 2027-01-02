@@ -13,7 +13,7 @@ const AIR_CAPS = ["carbonDioxideMeasurement", "fineDustSensor", "dustSensor", "v
 // 습도 알림을 안 하는 곳 (원래 습하거나 제습기가 따로 관리)
 const NO_HUM_ROOM = /욕실|화장실|세탁실|베란다|다용도/;
 // 공기 센서로 안 보는 기기 (기기 안쪽 온도를 재는 가전). 에어컨·공기청정기는 방 공기를 재므로 포함
-const NOT_SENSOR_CAP = /^(washerOperatingState|dryerOperatingState|refrigeration|refrigerationSetpoint|custom\.steamClosetOperatingState|ovenOperatingState|ovenSetpoint|dishwasherOperatingState|samsungce\.kimchiRefrigerator.*|robotCleanerMovement)$/;
+export const NOT_SENSOR_CAP = /^(washerOperatingState|dryerOperatingState|refrigeration|refrigerationSetpoint|custom\.steamClosetOperatingState|ovenOperatingState|ovenSetpoint|dishwasherOperatingState|samsungce\.kimchiRefrigerator.*|robotCleanerMovement)$/;
 
 export type Air = { co2?: number; hum?: number; pm25?: number; pm10?: number; temp?: number };
 // 가정용 CO₂ 센서 측정 범위는 보통 400~5000ppm. 그 이상(9999 등)은 센서 오류·한계값으로 보고
