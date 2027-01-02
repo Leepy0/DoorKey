@@ -1,9 +1,11 @@
 // 히터 온도 자동화: SmartThings 서버에 규칙(Rules API)을 직접 등록한다
 //   예: 22:00~06:00 사이 23℃ 이하면 켜기, 25℃ 이상이면 끄기, 06:00에 끄기
+//   집에 아무도 없으면(폰 위치가 모두 외출) 안 켜고, 켜진 채 모두 나가면 끈다 (사용자 01-03)
 //   규칙은 SmartThings가 실행하므로 봇이 멈춰도 돈다. 등록은 사람이 확인 버튼을 눌러야 된다
 //   규칙에서 시간 조건은 검사만 하고 스스로 실행을 일으키지 못한다 → 시작·종료 시각은 every 규칙으로 따로 둔다
 import { type Env, now } from "./env";
 import { addEvent, kvGet, kvPut } from "./store";
+import { broadcast } from "./telegram";
 import { NOT_SENSOR_CAP, where } from "./air";
 import { blocked, deviceList, findDevice, stGet, stRun, type Dev } from "./st";
 
@@ -14,7 +16,7 @@ const HEATER = /히터|난로|온풍|라디에이터/;
 const NEVER = /오븐|레인지|인덕션|매트|장판|전기요|에어프라이어/;
 const NEVER_CAP = /^(oven|samsungce\.(oven|cooktop)|custom\.(oven|cooktop))/i;
 
-export type HeatCfg = { room: string; loc: string; heater: { id: string; name: string }; sensor: { id: string; name: string }; low: number; high: number; start: number; end: number };
+export type HeatCfg = { room: string; loc: string; heater: { id: string; name: string }; sensor: { id: string; name: string }; low: number; high: number; start: number; end: number; phones?: string[] };
 export type HeatAsk = { room?: unknown; low?: unknown; high?: unknown; start?: unknown; end?: unknown; heater?: unknown; sensor?: unknown };
 
 const norm = (x: string) => x.replace(/[\s()]/g, "").toLowerCase();
@@ -52,6 +54,11 @@ export function buildRules(c: HeatCfg): { name: string; timeZoneId: string; acti
   const inTime = c.start < c.end ? between(c.start, c.end) : { not: between(c.end, c.start) };
   const cold = (t: string) => ({ lessThanOrEquals: { left: temp(t), right: numOp(c.low) } });
   const hot = { greaterThanOrEquals: { left: temp("Always"), right: numOp(c.high) } };
+  // 폰 위치: 한 명이라도 집 = 있음. 값을 모르는 폰은 집으로 치지 않는다 (켜지 않는 쪽)
+  const phone = (id: string, v: string, trigger: string) => ({ equals: { left: { device: { devices: [id], component: "main", capability: "presenceSensor", attribute: "presence", trigger } }, right: { string: v } } });
+  const ps = c.phones ?? [];
+  const home = (t: string) => ({ or: ps.map((id) => phone(id, "present", t)) });
+  const empty = { and: ps.map((id) => phone(id, "not present", "Always")) };
   const p = prefix(c.room);
   // 끄는 규칙부터 등록한다
   return [
@@ -61,10 +68,11 @@ export function buildRules(c: HeatCfg): { name: string; timeZoneId: string; acti
       timeZoneId: TZ,
       actions: [
         { if: { and: [hot, isSw("on"), inTime], then: [cmd("off")] } },
-        { if: { and: [cold("Always"), { not: isSw("on") }, inTime], then: [cmd("on")] } },
+        { if: { and: [cold("Always"), { not: isSw("on") }, home("Always"), inTime], then: [cmd("on")] } },
+        { if: { and: [empty, isSw("on"), inTime], then: [cmd("off")] } },
       ],
     },
-    { name: `${p}시작 ${hm(c.start)} 확인`, timeZoneId: TZ, actions: [{ every: { specific: at(c.start), actions: [{ if: { ...cold("Never"), then: [cmd("on")] } }] } }] },
+    { name: `${p}시작 ${hm(c.start)} 확인`, timeZoneId: TZ, actions: [{ every: { specific: at(c.start), actions: [{ if: { and: [cold("Never"), home("Never")], then: [cmd("on")] } }] } }] },
   ];
 }
 
@@ -112,14 +120,15 @@ export async function prepareHeat(env: Env, a: HeatAsk): Promise<{ cfg: HeatCfg;
     sensor = pick[0];
   }
 
-  const info = await stGet(env, `/v1/devices/${heater.id}`);
-  const loc = info.json?.locationId;
-  if (!loc) return `히터 정보 조회 실패 — ${info.err ?? "위치 없음"}`;
-  const sh = await stGet(env, `/v1/devices/${sensor.id}/health`);
-  if (sh.ok && sh.json?.state === "OFFLINE") return `${label(sensor)} 센서가 오프라인이라 넣지 않았어요. 센서를 살린 뒤 다시 해 주세요`;
-  const t = await readTemp(env, sensor.id);
+  const s = await snapshot(env);
+  if (typeof s === "string") return `기기 상태 조회 실패 — ${s}`;
+  const loc = s.get(heater.id)?.loc;
+  if (!loc) return "히터 정보 조회 실패 — 위치 없음";
+  if (s.get(sensor.id)?.offline) return `${label(sensor)} 센서가 오프라인이라 넣지 않았어요. 센서를 살린 뒤 다시 해 주세요`;
+  const t = s.get(sensor.id)?.temp;
   if (t == null) return `${label(sensor)}에서 온도를 못 읽어서 넣지 않았어요`;
-  const hh = await stGet(env, `/v1/devices/${heater.id}/health`);
+  const ps = phonesIn(s, loc);
+  if (!ps.length) return NO_PHONE;
 
   const cfg: HeatCfg = { room, loc, heater: { id: heater.id, name: label(heater) }, sensor: { id: sensor.id, name: label(sensor) }, low, high, start, end };
   const msg = [
@@ -127,20 +136,35 @@ export async function prepareHeat(env: Env, a: HeatAsk): Promise<{ cfg: HeatCfg;
     `- 히터: ${cfg.heater.name}`,
     `- 온도: ${cfg.sensor.name} (지금 ${t}℃)`,
     ...describeCfg(cfg),
-    ...(hh.ok && hh.json?.state === "OFFLINE" ? ["⚠ 히터가 지금 오프라인이에요. 콘센트·와이파이를 확인해 주세요"] : []),
-    ...(inWindow(cfg, now()) && t <= low ? ["- 지금 조건에 맞아서 누르면 바로 켜져요"] : []),
+    `- 지금 폰 위치: ${ps.map((p) => `${p.name} ${p.presence === "present" ? "집" : p.presence === "not present" ? "외출" : "모름"}`).join(", ")}`,
+    ...(s.get(heater.id)?.offline ? ["⚠ 히터가 지금 오프라인이에요. 콘센트·와이파이를 확인해 주세요"] : []),
+    ...(inWindow(cfg, now()) && t <= low && someoneHome(ps) ? ["- 지금 조건에 맞아서 누르면 바로 켜져요"] : []),
     `⚠ 넣으면 이 히터는 확인 버튼 없이 저절로 켜져요. 온도 센서가 멈추면 ${hm(end)}까지 안 꺼질 수 있어요.`,
+    "⚠ 폰으로만 판단해요. 폰 없는 가족만 집에 있으면 '아무도 없음'이라 안 켜져요. 안 쓰는 폰이 늘 '집'이면 모두 나가도 안 꺼져요.",
   ].join("\n");
   return { cfg, msg };
 }
 
-const describeCfg = (c: HeatCfg) => [`- ${hm(c.start)}~${hm(c.end)}: ${c.low}℃ 이하면 켜기, ${c.high}℃ 이상이면 끄기`, `- ${hm(c.end)}: 끄기`];
+const describeCfg = (c: HeatCfg) => [`- ${hm(c.start)}~${hm(c.end)}: ${c.low}℃ 이하면 켜기, ${c.high}℃ 이상이면 끄기`, `- ${hm(c.end)}: 끄기`, "- 집에 아무도 없으면 안 켜고, 그 시간에 모두 나가면 끄기"];
 
-async function readTemp(env: Env, id: string): Promise<number | null> {
-  const r = await stGet(env, `/v1/devices/${id}/components/main/capabilities/temperatureMeasurement/status`);
-  const v = r.json?.temperature?.value;
-  return typeof v === "number" ? v : null;
+// 온도·폰 위치·연결 상태를 한 번에 (기기마다 부르면 D1 조회 한도에 가까워짐)
+type Snap = { name: string; loc: string; offline: boolean; temp: number | null; presence?: string; phone: boolean };
+async function snapshot(env: Env): Promise<Map<string, Snap> | string> {
+  const r = await stGet(env, "/v1/devices?includeStatus=true&includeHealth=true");
+  if (!r.ok) return r.err ?? "알 수 없는 오류";
+  return new Map(
+    (r.json?.items ?? []).map((d: any) => {
+      const caps: any[] = d.components?.find((c: any) => c.id === "main")?.capabilities ?? [];
+      const cap = (id: string) => caps.find((c) => c.id === id);
+      const t = cap("temperatureMeasurement")?.status?.temperature?.value;
+      const s: Snap = { name: d.label || d.name, loc: d.locationId, offline: (d.healthState?.state ?? d.health?.state) === "OFFLINE", temp: typeof t === "number" ? t : null, presence: cap("presenceSensor")?.status?.presence?.value, phone: !!cap("presenceSensor") };
+      return [d.deviceId, s];
+    }),
+  );
 }
+const NO_PHONE = "SmartThings에서 폰 위치 기기를 못 찾아서, 집에 사람이 있는지 알 수 없어 넣지 않았어요";
+const phonesIn = (s: Map<string, Snap>, loc: string) => [...s].filter(([, d]) => d.phone && d.loc === loc).map(([id, d]) => ({ id, ...d }));
+const someoneHome = (ps: { presence?: string }[]) => ps.some((p) => p.presence === "present");
 
 const ruleErr = (r: { status: number; err?: string }) =>
   r.status === 401 || r.status === 403 ? `SmartThings가 자동화 만들기 권한을 거절했어요 (HTTP ${r.status}). /st/login 주소를 다시 열어 로그인하면 권한을 새로 받아요` : (r.err ?? "알 수 없는 오류");
@@ -162,7 +186,12 @@ async function remove(env: Env, loc: string, ids: string[]): Promise<number> {
 const saved = async (env: Env): Promise<Record<string, HeatCfg>> => JSON.parse((await kvGet(env.DB, KEY)) || "{}");
 
 // ── 확인 버튼을 누르면 등록 ──
-export async function installHeat(env: Env, c: HeatCfg): Promise<string> {
+export async function installHeat(env: Env, cfg: HeatCfg): Promise<string> {
+  const s = await snapshot(env);
+  if (typeof s === "string") return `자동화 등록 실패 — ${s}`;
+  const ps = phonesIn(s, cfg.loc);
+  if (!ps.length) return `자동화 등록 실패 — ${NO_PHONE}`;
+  const c: HeatCfg = { ...cfg, phones: ps.map((p) => p.id) };
   const old = await ours(env, c.loc, c.room);
   if (!Array.isArray(old)) return `자동화 등록 실패 — ${old.err}`;
   const made: string[] = [];
@@ -186,9 +215,10 @@ export async function installHeat(env: Env, c: HeatCfg): Promise<string> {
   if (bad) out.push(`⚠ 예전 규칙 ${bad}개를 못 지웠어요. /heat off ${c.room} 뒤에 다시 넣어 주세요`);
   // 규칙은 온도가 바뀔 때 움직인다 → 이미 시간 안이면 지금 온도로 한 번 맞춰 준다
   if (inWindow(c, now())) {
-    const t = await readTemp(env, c.sensor.id);
-    const cmd = t == null ? null : t <= c.low ? "on" : t >= c.high ? "off" : null;
-    if (cmd) out.push(`지금 ${t}℃: ${await stRun(env, { id: c.heater.id, name: c.heater.name, cap: "switch", cmd, args: [] })}`);
+    const t = s.get(c.sensor.id)?.offline ? null : (s.get(c.sensor.id)?.temp ?? null);
+    const away = ps.every((p) => p.presence === "not present");
+    const cmd = away || (t != null && t >= c.high) ? "off" : t != null && t <= c.low && someoneHome(ps) ? "on" : null;
+    if (cmd) out.push(`지금 ${away ? "모두 외출" : `${t}℃`}: ${await stRun(env, { id: c.heater.id, name: c.heater.name, cap: "switch", cmd, args: [] })}`);
   }
   out.push(`그만 쓰기: /heat off ${c.room}`);
   return out.join("\n");
@@ -228,4 +258,16 @@ export async function removeHeat(env: Env, room: string): Promise<string> {
   // 시간 안에 지우면 끌 규칙이 없어진다 → 히터도 끈다
   const off = inWindow(c, now()) ? `\n${await stRun(env, { id: c.heater.id, name: c.heater.name, cap: "switch", cmd: "off", args: [] })}` : "";
   return `${key} 히터 자동화를 지웠어요${off}`;
+}
+
+// 재실 조건이 없던 때(01-03 첫 배포) 넣은 자동화를 한 번 바꿔 넣는다. 실패하면 알리고 다시 시도하지 않는다
+export async function upgradeHeat(env: Env): Promise<void> {
+  const all = await saved(env);
+  const c = Object.values(all).find((x) => !x.phones);
+  if (!c) return;
+  const k = `heat_up:${c.room}`;
+  if (await kvGet(env.DB, k)) return;
+  await kvPut(env.DB, k, "1", 7 * 86400);
+  const r = await installHeat(env, c);
+  await broadcast(env, r.includes("실패") ? `⚠ ${c.room} 히터 자동화에 '아무도 없으면 안 켜기'를 못 넣었어요. /heat 로 다시 넣어 주세요\n${r}` : `집에 아무도 없으면 안 켜지게 바꿨어요\n${r}`, undefined, true);
 }

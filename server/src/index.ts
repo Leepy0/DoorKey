@@ -24,6 +24,7 @@ import { airTick } from "./air";
 import { budgetTick } from "./budget";
 import { doorWatchTick } from "./doorwatch";
 import { driveTick } from "./drive";
+import { upgradeHeat } from "./heat";
 
 export default {
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -79,6 +80,7 @@ export default {
     // Drive 기록(봇이 본 현관문 기록)도 D1 조회 한도 때문에 따로
     if (ev.cron === "*/2 * * * *") {
       ctx.waitUntil(driveTick(env).catch((e) => console.log(`Drive 기록 오류: ${e}`)));
+      if (env.ST_CLIENT_ID) ctx.waitUntil(upgradeHeat(env).catch((e) => console.log(`히터 자동화 갱신 오류: ${e}`)));
       return;
     }
     if (ev.cron === "0 0 * * MON") {

@@ -160,7 +160,7 @@ const TOOLS: Anthropic.Tool[] = [
   {
     name: "heater_automation",
     description:
-      "방 온도에 따라 히터를 켜고 끄는 자동화를 SmartThings에 등록(add)·보기(list)·지우기(remove). add는 확인 버튼만 띄우며 종료 시각에는 히터를 끈다. 시각·온도를 사용자가 말하지 않았으면 만들지 말고 물어본다. heater·sensor는 도구가 기기를 못 정했을 때만 사용자에게 물어서 넣는다.",
+      "방 온도에 따라 히터를 켜고 끄는 자동화를 SmartThings에 등록(add)·보기(list)·지우기(remove). add는 확인 버튼만 띄우며 종료 시각에는 히터를 끄고, 폰 위치가 모두 외출이면 켜지 않는다(켜져 있으면 끔). 시각·온도를 사용자가 말하지 않았으면 만들지 말고 물어본다. heater·sensor는 도구가 기기를 못 정했을 때만 사용자에게 물어서 넣는다.",
     input_schema: {
       type: "object",
       properties: {

@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 const root = new URL("..", import.meta.url).pathname;
 const out = join(mkdtempSync(join(tmpdir(), "ht-")), "m.mjs");
 buildSync({ entryPoints: [join(root, "src/heat.ts")], bundle: true, format: "esm", platform: "node", outfile: out });
-const { prepareHeat, installHeat, removeHeat, listHeat } = await import(pathToFileURL(out).href);
+const { prepareHeat, installHeat, removeHeat, listHeat, upgradeHeat } = await import(pathToFileURL(out).href);
 
 let clock, st;
 Date.now = () => clock;
@@ -18,6 +18,7 @@ const kstAt = (s) => Date.parse(s + "+09:00");
 const DEVS = [
   ["h", "아이방 히터", "r3", ["switch"]], ["t", "온습도 센서", "r3", ["temperatureMeasurement", "relativeHumidityMeasurement"]], ["a", "에어모니터", "r3", ["temperatureMeasurement", "carbonDioxideMeasurement"]],
   ["h2", "안방 히터", "r2", ["switch"]], ["l", "도어락 스위치", "r1", ["switch"]], ["m", "아이방 전기매트", "r3", ["switch"]],
+  ["p1", "폰1", "r1", ["presenceSensor"]], ["p2", "폰2", "r1", ["presenceSensor"]],
 ];
 function d1() {
   const db = new DatabaseSync(":memory:");
@@ -26,6 +27,7 @@ function d1() {
   return { prepare: (s) => mk(s) };
 }
 globalThis.fetch = async (url, init = {}) => {
+  if (String(url).includes("/sendMessage")) return st.sent.push(JSON.parse(init.body).text), new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }));
   const u = new URL(url);
   const J = (o, status = 200) => new Response(JSON.stringify(o), { status });
   const p = u.pathname.split("/").slice(2);
@@ -43,17 +45,15 @@ globalThis.fetch = async (url, init = {}) => {
     return J({ items: st.rules });
   }
   if (p[0] === "locations") return J(p[2] === "rooms" ? { items: [{ roomId: "r1", name: "거실" }, { roomId: "r2", name: "안방" }, { roomId: "r3", name: "아이방" }] } : { items: [{ locationId: "L" }] });
-  if (p[0] === "devices" && !p[1]) return J({ items: st.devs.map(([deviceId, label, roomId, c]) => ({ deviceId, label, roomId, locationId: "L", components: [{ id: "main", capabilities: c.map((id) => ({ id })) }] })) });
+  if (p[0] === "devices" && !p[1]) return J({ items: st.devs.map(([deviceId, label, roomId, c]) => ({ deviceId, label, roomId, locationId: "L", components: [{ id: "main", capabilities: c.map((id) => ({ id, ...(u.searchParams.get("includeStatus") ? { status: id === "temperatureMeasurement" ? { temperature: { value: st.temp } } : id === "presenceSensor" ? { presence: { value: st.pres[deviceId] } } : {} } : {}) })) }], healthState: { state: st.off.includes(deviceId) ? "OFFLINE" : "ONLINE" } })) });
   if (p[2] === "health") return J({ state: st.off.includes(p[1]) ? "OFFLINE" : "ONLINE" });
   if (p[2] === "commands") return (st.sw = body.commands[0].command), st.cmds.push([p[1], st.sw]), J({ results: [] });
-  if (p[2] === "components") return J({ temperature: { value: st.temp } });
-  if (p[1] && !p[2]) return J({ locationId: "L" });
   throw new Error("모르는 주소 " + url);
 };
 function setup(time, temp, extra = {}) {
   clock = kstAt(time);
-  st = { q: 0, posts: 0, rules: [], sw: "off", cmds: [], off: [], temp, devs: DEVS, ...extra };
-  const env = { DB: d1(), ST_CLIENT_ID: "x", ST_CLIENT_SECRET: "y" };
+  st = { q: 0, posts: 0, rules: [], sw: "off", cmds: [], off: [], sent: [], pres: { p1: "present", p2: "not present" }, temp, devs: DEVS, ...extra };
+  const env = { DB: d1(), TG_TOKEN: "T", TG_CHAT_ID: "1", ST_CLIENT_ID: "x", ST_CLIENT_SECRET: "y" };
   return env.DB.prepare("INSERT INTO kv (k,v,exp) VALUES (?,?,NULL)").bind("st_tokens", JSON.stringify({ access: "a", refresh: "r", exp: clock / 1000 + 1e6 })).run().then(() => env);
 }
 const ASK = { room: "아이방", low: 23, high: 25, start: "22", end: "06:00" };
@@ -65,10 +65,11 @@ const test = async (name, f) => {
 const mins = () => Math.floor((clock / 1000 + 9 * 3600) / 60) % 1440;
 function val(o) {
   if (o.time) return o.time.reference === "Now" ? mins() : 720 + o.time.offset.value.integer;
-  if (o.device) return o.device.capability === "switch" ? st.sw : st.temp;
+  if (o.device) return o.device.capability === "switch" ? st.sw : o.device.capability === "presenceSensor" ? st.pres[o.device.devices[0]] : st.temp;
   return o.integer ?? o.decimal ?? o.string;
 }
 function cond(c) {
+  if (c.or) return c.or.some(cond);
   if (c.and) return c.and.every(cond);
   if (c.not) return !cond(c.not);
   if (c.equals) return val(c.equals.left) === val(c.equals.right);
@@ -82,16 +83,17 @@ function act(a) {
   else if (a.if) { if (cond(a.if)) a.if.then.forEach(act); }
   else throw new Error("모르는 동작");
 }
-function tick(temp) {
+function tick(temp, pres) {
   clock += 60_000;
-  const changed = temp !== undefined && temp !== st.temp;
-  if (changed) st.temp = temp;
+  const changed = (temp !== undefined && temp !== st.temp) || !!pres;
+  if (pres) Object.assign(st.pres, pres);
+  if (temp !== undefined) st.temp = temp;
   for (const r of st.rules) for (const a of r.actions) {
     if (a.every) { if (720 + a.every.specific.offset.value.integer === mins()) a.every.actions.forEach(act); }
     else if (changed) act(a);
   }
 }
-const until = (hhmm, temp) => { const [h, m] = hhmm.split(":").map(Number); let first = true; do { tick(first ? temp : undefined); first = false; } while (mins() !== h * 60 + m); };
+const until = (hhmm, temp, pres) => { const [h, m] = hhmm.split(":").map(Number); let first = true; do { tick(first ? temp : undefined, first ? pres : undefined); first = false; } while (mins() !== h * 60 + m); };
 const install = async (env) => { const p = await prepareHeat(env, ASK); assert.equal(typeof p, "object", String(p)); st.q = 0; const r = await installHeat(env, p.cfg); assert.ok(st.q <= 50, `D1 조회 ${st.q}번`); return r; };
 
 await test("기기 고르기: 히터·온습도 센서, 전기매트·다른 방 제외", async () => {
@@ -146,4 +148,35 @@ await test("중간에 실패하면 되돌리고 히터를 안 켬, 예전 규칙
 await test("권한이 없으면 다시 로그인 안내", async () => {
   const env = await setup("2027-01-03T00:50:00", 22, { failAt: 1, failCode: 403 });
   assert.match(await install(env), /\/st\/login/);
+});
+
+const OUT = { p1: "not present", p2: "not present" };
+await test("아무도 없으면 22시·온도 변화에도 안 켜짐, 밤에 한 명 귀가하면 켜짐, 모두 나가면 꺼짐", async () => {
+  const env = await setup("2027-01-02T20:00:00", 24, { pres: { ...OUT } });
+  await install(env);
+  until("22:00", 21); assert.equal(st.sw, "off", "22시 빈집");
+  until("23:00", 20); assert.equal(st.sw, "off", "빈집에서 온도 변화");
+  until("23:30", undefined, { p2: "present" }); assert.equal(st.sw, "on", "귀가하면 켜짐");
+  until("00:30", undefined, { p1: "present" }); until("01:00", undefined, { p2: "not present" }); assert.equal(st.sw, "on", "한 명 남으면 유지");
+  until("01:30", undefined, { p1: "not present" }); assert.equal(st.sw, "off", "모두 나가면 꺼짐");
+  until("02:00", 19); assert.equal(st.sw, "off");
+});
+await test("폰 위치를 모르면 안 켜고, 폰 기기가 없으면 안 넣음", async () => {
+  let env = await setup("2027-01-03T00:50:00", 20, { pres: {} });
+  await install(env); assert.deepEqual(st.cmds, []); until("01:30", 19); assert.equal(st.sw, "off");
+  env = await setup("2027-01-03T00:50:00", 20, { devs: DEVS.filter((d) => d[0][0] !== "p") });
+  assert.match(await prepareHeat(env, ASK), /폰 위치/);
+});
+await test("빈집에서 넣으면 바로 안 켜고, 켜져 있으면 끔", async () => {
+  const env = await setup("2027-01-03T00:50:00", 20, { pres: { ...OUT }, sw: "on" });
+  await install(env); assert.deepEqual(st.cmds, [["h", "off"]]);
+});
+await test("재실 조건 없이 넣어 둔 자동화는 한 번 자동으로 바뀜", async () => {
+  const env = await setup("2027-01-02T20:00:00", 24);
+  const { cfg } = await prepareHeat(env, ASK);
+  st.rules.push({ id: "old", name: "[DoorKey] 아이방 히터 온도 23~25℃", actions: [] });
+  await env.DB.prepare("INSERT INTO kv (k,v,exp) VALUES (?,?,NULL)").bind("heat_rules", JSON.stringify({ 아이방: cfg })).run();
+  st.q = 0; await upgradeHeat(env); assert.ok(st.q <= 40, `D1 ${st.q}번`);
+  assert.equal(st.rules.length, 3); assert.ok(!st.rules.some((r) => r.id === "old")); assert.equal(st.sent.length, 1);
+  await upgradeHeat(env); assert.equal(st.posts, 3); assert.equal(st.sent.length, 1);
 });
