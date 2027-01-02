@@ -41,7 +41,7 @@ globalThis.fetch = async (url, init) => {
   st.calls++;
   if (st.stFail) return J({}, 500);
   const dev = (deviceId, label, cap) => ({ deviceId, label, locationId: "L", components: [{ id: "main", capabilities: [{ id: cap }] }] });
-  if (u.pathname === "/v1/devices") return J({ items: [dev("c", "현관문 센서", "contactSensor"), dev("p1", "폰1", "presenceSensor"), dev("p2", "폰2", "presenceSensor")] });
+  if (u.pathname === "/v1/devices") return J({ items: [dev("c", "현관문 센서", "contactSensor"), dev("cw", "세탁기 도어 센서", "contactSensor"), dev("cy", "건조기 도어", "contactSensor"), dev("p1", "폰1", "presenceSensor"), dev("p2", "폰2", "presenceSensor")] });
   if (u.pathname === "/v1/locations") return J({ items: [{ locationId: "L" }] });
   if (u.pathname.endsWith("/rooms")) return J({ items: [] });
   if (u.pathname.includes("/history/")) {
@@ -53,6 +53,7 @@ globalThis.fetch = async (url, init) => {
     const p = st.pres[u.pathname.split("/")[3]];
     return J({ presence: { value: p.v, timestamp: new Date(p.t).toISOString() } });
   }
+  if (u.pathname.includes("contactSensor") && !u.pathname.includes("/c/")) throw new Error("현관문이 아닌 센서를 읽음 " + url);
   if (u.pathname.includes("contactSensor")) return J({ contact: { value: st.v, timestamp: new Date(st.t).toISOString() } });
   throw new Error("모르는 주소 " + url);
 };

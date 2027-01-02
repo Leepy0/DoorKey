@@ -11,7 +11,30 @@ export type Hist = { epoch: number; dev: string; cap: string; attr: string; valu
 export const isAppliance = (d: Dev) =>
   d.caps.some((c) => /airConditioner|washer|dryer|refrigerat|oven|dishwasher|steamCloset|robotCleaner|^tv|samsungce/i.test(c));
 
-const isContact = (d: Dev) => d.caps.includes("contactSensor") && !isAppliance(d);
+// 세탁기·건조기 문에 붙인 센서는 현관문 후보에서 뺀다 (이름에 '도어'가 있어도). 꺼냄 확인은 laundry.ts가 쓴다
+const isLaundrySensor = (d: Dev) => !/현관/.test(d.name) && (/세탁|건조|washer|dryer/i.test(d.name) || /세탁/.test(d.room));
+const isContact = (d: Dev) => d.caps.includes("contactSensor") && !isAppliance(d) && !isLaundrySensor(d);
+
+// 세탁기 또는 건조기 문 센서. 이름으로 고르고, 없거나 여러 개면 쓰지 않는다
+export function laundrySensor(items: Dev[], kind: "washer" | "dryer"): Dev | undefined {
+  const w = (d: Dev) => /세탁(?!실)|washer/i.test(d.name);
+  const y = (d: Dev) => /건조|dryer/i.test(d.name);
+  const hits = items.filter((d) => d.caps.includes("contactSensor") && !isAppliance(d) && isLaundrySensor(d) && (kind === "washer" ? w(d) && !y(d) : y(d) && !w(d)));
+  return hits.length === 1 ? hits[0] : undefined;
+}
+
+// sinceMs 뒤에 문이 열린 적이 있는가. 못 읽으면 null (모르는 것을 열림으로 보지 않는다)
+export async function openedSince(env: Env, d: Dev, sinceMs: number): Promise<boolean | null> {
+  const r = await stGet(env, `/v1/devices/${d.id}/components/main/capabilities/contactSensor/status`);
+  const v = r.json?.contact;
+  const ts = Date.parse(v?.timestamp ?? "");
+  if (!r.ok || isNaN(ts) || (v?.value !== "open" && v?.value !== "closed")) return null;
+  if (ts <= sinceMs) return false;
+  if (v.value === "open") return true;
+  // 닫힘인데 시각이 새것: 그 사이 여닫았거나 센서가 같은 값을 다시 보낸 것 → 활동 기록으로 가린다
+  const h = await doorOpens(env, d);
+  return typeof h === "string" ? null : h.some((o) => o > sinceMs);
+}
 
 // 현관문 센서 하나를 고른다. 이름·방에 '현관'이나 '도어'가 있으면 그것, 없으면 하나뿐일 때만 그것
 export async function findDoorSensor(env: Env): Promise<Dev | string> {

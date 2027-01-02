@@ -45,21 +45,26 @@ globalThis.fetch = async (url, init) => {
   };
   const dev = (id, label, caps) => ({ deviceId: id, label, locationId: "L", components: [{ id: "main", capabilities: caps.map((c) => (u.searchParams.get("includeStatus") ? cap(id, c) : { id: c })) }] });
   if (u.pathname === "/v1/devices")
-    return J({ items: [dev("w", "세탁기", ["switch", "washerOperatingState"]), dev("y", "건조기", ["switch", "dryerOperatingState"]), dev("l1", "거실 등", ["switch", "switchLevel"]), dev("l2", "복도 조명", ["switch"]), dev("h", "전기매트", ["switch"]), dev("m", "거실 동작 센서", ["motionSensor"])] });
+    return J({ items: [dev("w", "세탁기", ["switch", "washerOperatingState"]), dev("y", "건조기", ["switch", "dryerOperatingState"]), dev("l1", "거실 등", ["switch", "switchLevel"]), dev("l2", "복도 조명", ["switch"]), dev("h", "전기매트", ["switch"]), dev("m", "거실 동작 센서", ["motionSensor"]), dev("f", "현관문 센서", ["contactSensor"]), ...(st.sensors ? [dev("cw", "세탁기 도어 센서", ["contactSensor"]), dev("cy", "건조기 도어 센서", ["contactSensor"])] : [])] });
+  if (u.pathname.includes("/history/")) return st.histFail ? J({}, 500) : J({ items: st.log.filter((x) => x.id === u.searchParams.get("deviceId")).map((x) => ({ epoch: x.t, capability: "contactSensor", attribute: "contact", value: x.v })) });
+  if (u.pathname.includes("/contactSensor/")) {
+    const c = st.door[u.pathname.split("/")[3]];
+    return st.doorFail ? J({}, 500) : J({ contact: { value: c.v, timestamp: iso(c.t) } });
+  }
   if (u.pathname === "/v1/locations") return J({ items: [{ locationId: "L" }] });
   if (u.pathname.endsWith("/rooms")) return J({ items: [] });
-  if (u.pathname === "/v1/devices/w/status") return J({ components: { main: { washerOperatingState: { machineState: { value: st.w }, washerJobState: { value: st.w === "run" ? "wash" : "none" } } } } });
-  if (u.pathname === "/v1/devices/y/status") return J({ components: { main: { dryerOperatingState: { machineState: { value: st.y }, dryerJobState: { value: st.y === "run" ? "drying" : "none" } } } } });
+  if (u.pathname === "/v1/devices/w/status") return J({ components: { main: { washerOperatingState: { machineState: { value: st.w, timestamp: iso(st.wT) }, washerJobState: { value: st.w === "run" ? "wash" : "none" } } } } });
+  if (u.pathname === "/v1/devices/y/status") return J({ components: { main: { dryerOperatingState: { machineState: { value: st.y, timestamp: iso(st.yT) }, dryerJobState: { value: st.yJob ?? (st.y === "run" ? "drying" : "none"), timestamp: iso(st.yT) } } } } });
   throw new Error("모르는 주소 " + url);
 };
 
 // start: KST 시각 문자열, minutes 동안 1분씩
-async function run(name, { start, minutes, sw = {}, noTs = false, away = false, events = [] }, check) {
+async function run(name, { start, minutes, sw = {}, noTs = false, away = false, sensors = false, set = {}, events = [] }, check) {
   const T0 = Date.parse(start + "+09:00");
   clock = T0;
   sent = [];
   sentAt = [];
-  st = { w: "run", y: "stop", sw, noTs, away, calls: 0 };
+  st = { w: "run", y: "stop", sw, noTs, away, sensors, calls: 0, log: [], door: { cw: { v: "closed", t: T0 - 600 * MIN }, cy: { v: "closed", t: T0 - 600 * MIN } }, ...set };
   const env = { DB: d1(), TG_TOKEN: "T", TG_CHAT_ID: "1", ST_CLIENT_ID: "x", ST_CLIENT_SECRET: "y" };
   await env.DB.prepare("INSERT INTO kv (k,v,exp) VALUES (?,?,NULL)").bind("st_tokens", JSON.stringify({ access: "a", refresh: "r", exp: T0 / 1000 + 1e6 })).run();
   const ev = events.map(([m, f]) => ({ t: T0 + m * MIN, f })).sort((a, b) => a.t - b.t);
@@ -135,3 +140,29 @@ await run("다시 알림 도중 외출 → 멈춤, 귀가하면 이어서 알림
   assert.match(s[2] ?? "", /끝난 지 2시간 \d+분 됐어요/);
 });
 await run("외출 중에 끝나고 귀가 전에 건조기 시작(원격) → 알림 없음", { start: "2026-12-26T10:30:00", minutes: 200, away: true, events: [[16, done], [60, (s) => (s.y = "run")], [150, home]] }, (s) => assert.ok(!has(s, /세탁기/)));
+
+// ── 세탁기·건조기 문 센서 ──
+const door = (id, v) => (s, t) => ((s.door[id] = { v, t }), s.log.push({ id, v, t }));
+const wDone = (s, t) => ((s.w = "stop"), (s.wT = t));
+const yDone = (s, t) => ((s.y = "stop"), (s.yT = t));
+const day = { start: "2026-12-26T14:00:00", minutes: 180, sensors: true };
+const none = (re) => (s) => assert.ok(!has(s, re), `${re} 알림 없어야 함`);
+
+await run("문 센서: 끝난 뒤 문 열면 다시 알림 없음", { ...day, events: [[5, wDone], [12, door("cw", "open")]] }, (s) => assert.equal(s.length, 1));
+await run("문 센서: 조회 사이에 잠깐 여닫아도 꺼낸 것", { ...day, events: [[5, wDone], [12.1, door("cw", "open")], [12.3, door("cw", "closed")]] }, (s) => assert.equal(s.length, 1));
+await run("문 센서: 안 열면 예전처럼 다시 알림 4번", { ...day, events: [[5, wDone]] }, (s) => assert.equal(s.length, 5));
+await run("문 센서: 같은 '닫힘'을 다시 보낸 것은 꺼낸 것 아님", { ...day, events: [[5, wDone], [12, (s, t) => (s.door.cw.t = t)]] }, (s) => assert.equal(s.length, 5));
+await run("문 센서: 못 읽으면 예전처럼 알림", { ...day, set: { doorFail: true }, events: [[5, wDone], [12, door("cw", "open")]] }, (s) => assert.equal(s.length, 5));
+await run("문 센서: 끝난 것을 알아채기 전에 꺼내면 알림 없음", { ...day, events: [[3.5, wDone], [4.5, door("cw", "open")]] }, (s) => assert.equal(s.length, 0));
+await run("문 센서: 세탁 시작 전 여닫은 것은 꺼낸 것 아님", { ...day, events: [[0, door("cw", "open")], [0.5, door("cw", "closed")], [5, wDone]] }, (s) => assert.equal(s.length, 5));
+await run("문 센서: 건조기 문은 세탁기와 무관", { ...day, events: [[5, wDone], [12, door("cy", "open")]] }, (s) => assert.equal(s.length, 5));
+await run("문 센서: 밤에 끝나고 기상 전에 꺼내면 알림 없음", { ...day, start: "2026-12-26T00:50:00", minutes: 400, events: [[7, wDone], [330, door("cw", "open")], [340, (s, t) => (s.sw.l1 = { v: "on", t })]] }, (s) => assert.equal(s.length, 0));
+await run("구김 방지 중 문 열면 멈추고, 상태가 늦게 바뀌어도 새 시작으로 안 봄", {
+  ...day, set: { w: "stop", y: "run" },
+  events: [[5, (s, t) => ((s.yJob = "wrinklePrevent"), (s.yT = t))], [12, door("cy", "open")], [20, (s, t) => ((s.yJob = "none"), yDone(s, t))]],
+}, (s) => assert.equal(s.length, 1));
+
+const HINT = /건조기에 마른 빨래가 남아 있어요/;
+await run("건조기 안 비움 → 세탁기 알림에 안내 (다시 알림을 포기한 뒤에도)", { ...day, minutes: 240, set: { y: "run" }, events: [[5, yDone], [200, wDone]] }, (s) => assert.match(s.find((x) => /^🧺 세탁기 끝났어요/.test(x)) ?? "", HINT));
+await run("건조기 비움 → 안내 없음", { ...day, set: { y: "run" }, events: [[5, yDone], [20, door("cy", "open")], [60, wDone]] }, none(HINT));
+await run("건조기 센서 못 읽음 → 안내 없음", { ...day, set: { y: "run", doorFail: true }, events: [[5, yDone], [60, wDone]] }, none(HINT));

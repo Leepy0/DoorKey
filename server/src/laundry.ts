@@ -3,11 +3,14 @@
 //   끝나면 바로 알림(소리) → 꺼내지 않으면 15분 뒤, 그다음 30분마다 다시 알림(최대 4번)
 //   23시~기상 전에는 완료 알림·다시 알림 모두 보류 → 일어난 뒤(wake.ts) 아직 안 꺼냈으면 그때 한 번 알림 (사용자 지정 12-26), 12시간 지나면 포기. '꺼냈어요' 버튼·문 열림·다시 시작하면 멈춤
 //   모두 외출 중에도 보류 → 누가 귀가하면 아직 안 꺼낸 것만 그때 한 번 알림 (사용자 지정 12-26)
+//   세탁기·건조기 문 센서(contactSensor): 끝난 뒤 문이 열리면 꺼낸 것으로 본다. 센서를 못 읽으면 예전처럼 알림 (사용자 지정 01-02)
+//   세탁기가 끝났는데 건조기에 빨래가 남아 있으면 세탁기 알림에 한 줄 덧붙인다 (사용자 지정 01-02)
 //   세탁기가 끝난 뒤 건조기가 돌기 시작하면 세탁물을 꺼낸 것으로 본다 (사용자 지정 12-25)
 import { type Env, now } from "./env";
 import { addEvent, kvGet, kvPut } from "./store";
 import { broadcast } from "./telegram";
-import { deviceList, fmtKst, stGet } from "./st";
+import { deviceList, fmtKst, stGet, type Dev } from "./st";
+import { laundrySensor, openedSince } from "./door";
 import { holdReason, nextCheck } from "./wake";
 
 const IDLE_POLL = 600;
@@ -23,6 +26,10 @@ type St = {
   phase: "idle" | "run" | "done";
   next: number; // 다음 조회 시각
   doneAt?: number;
+  runAt?: number; // 마지막으로 도는 것을 본 시각
+  endMs?: number; // 기기가 알려 준 실제 끝난 시각 (doneAt은 조회로 알아챈 시각이라 몇 분 늦음)
+  full?: boolean; // 끝난 빨래가 아직 안에 있음 (다시 알림을 포기해도 유지)
+  outAt?: number; // 문 열림으로 꺼낸 것을 안 시각
   reminded?: number; // 보낸 다시 알림 수
   remindAt?: number; // 다음 다시 알림 시각
   job?: string;
@@ -37,7 +44,7 @@ const KIND_CAPS = ["washerOperatingState", "dryerOperatingState"];
 // 건조기 시작 뒤 이 안에 세탁기 완료가 늦게 잡혀도 꺼낸 것으로 봄 (조회 간격 여유)
 const DRYER_GRACE = 20 * 60;
 
-type D = { id: string; name: string; caps: string[] };
+type D = Dev;
 const isWasher = (d: D) => d.caps.includes("washerOperatingState");
 const isDryer = (d: D) => d.caps.includes("dryerOperatingState") && !isWasher(d) && !/에어\s*드레서|스타일러|드레서/.test(d.name);
 
@@ -55,6 +62,39 @@ async function washersOut(env: Env, devs: D[], dryer: D, t: number): Promise<voi
     await kvPut(env.DB, key, JSON.stringify(ws), 7 * 86400);
     await addEvent(env.DB, "laundry", { name: w.name, ev: "dryer_start", dryer: dryer.name });
   }
+}
+
+// 이 가전의 문 센서. 같은 종류 가전이 여러 대면 어느 것의 센서인지 몰라 쓰지 않는다
+function doorOf(all: D[], d: D): D | undefined {
+  const same = isWasher(d) ? isWasher : isDryer(d) ? isDryer : null;
+  if (!same || all.filter(same).length !== 1) return undefined;
+  return laundrySensor(all, isWasher(d) ? "washer" : "dryer");
+}
+
+// 끝난 뒤 문이 열렸는가 (센서가 없거나 못 읽으면 null)
+async function takenOut(env: Env, all: D[], d: D, st: St): Promise<boolean | null> {
+  const s = doorOf(all, d);
+  const since = st.endMs ?? (st.doneAt ? st.doneAt * 1000 : 0);
+  return s && since ? openedSince(env, s, since) : null;
+}
+
+async function markOut(env: Env, d: D, st: St, t: number): Promise<void> {
+  st.phase = "idle";
+  st.remindAt = undefined;
+  st.wrinkle = false;
+  st.full = false;
+  st.outAt = t;
+  await addEvent(env.DB, "laundry", { name: d.name, ev: "door_open", after: Math.round((t - (st.doneAt ?? t)) / 60) });
+}
+
+// 세탁기 알림에 덧붙일 말: 건조기에 끝난 빨래가 남아 있을 때만 (문 센서로 확인된 경우만)
+async function dryerHint(env: Env, all: D[], d: D): Promise<string> {
+  if (!isWasher(d)) return "";
+  for (const y of all.filter(isDryer)) {
+    const ys: St = JSON.parse((await kvGet(env.DB, `ldr:${y.id}`)) || "{}");
+    if (ys.full && (await takenOut(env, all, y, ys)) === false) return `\n${y.name}에 마른 빨래가 남아 있어요. 먼저 비워 주세요`;
+  }
+  return "";
 }
 
 export async function laundryTick(env: Env): Promise<void> {
@@ -87,6 +127,8 @@ async function tick(env: Env): Promise<void> {
         st.phase = "idle";
         st.remindAt = undefined;
         await addEvent(env.DB, "laundry", { name: d.name, ev: "give_up" });
+      } else if (!why && (await takenOut(env, l.items, d, st))) {
+        await markOut(env, d, st, t);
       } else if (why) {
         // 보류: 다시 알림 도중 외출·밤이 되어도 여기서 멈춤
         if (!st.quiet) {
@@ -102,12 +144,12 @@ async function tick(env: Env): Promise<void> {
           st.quiet = false;
           const at = fmtKst(new Date((st.doneAt ?? t) * 1000).toISOString()).replace(" KST", "");
           const head = !st.heldDone ? `끝난 지 ${dur(mins)} 됐어요. 아직 안 꺼냈나요?` : st.why === "away" ? `외출 중에 끝났어요 (${at}). 꺼내 주세요` : `밤사이 끝났어요 (${at}). 꺼내 주세요`;
-          await broadcast(env, `🧺 ${d.name} ${head}`, outButton(d.id));
+          await broadcast(env, `🧺 ${d.name} ${head}${await dryerHint(env, l.items, d)}`, outButton(d.id));
         } else {
           st.reminded = (st.reminded ?? 0) + 1;
           await broadcast(env, `🧺 ${d.name} 끝난 지 ${mins}분 됐어요. 아직 안 꺼냈나요? (${st.reminded}/${MAX_REMIND})`, outButton(d.id));
         }
-        st.remindAt = t + REMIND_EVERY;
+        if (st.phase === "done") st.remindAt = t + REMIND_EVERY;
       }
       changed = true;
     }
@@ -149,9 +191,16 @@ async function tick(env: Env): Promise<void> {
         const wpState = String(wp?.operatingState?.value ?? "");
         const wrinkle = /wrinkle|anticrease/i.test(String(job)) || (!!wpState && !/^(ready|finished|finish|stop|none|)$/i.test(wpState));
         const remoteOk = main.remoteControlStatus?.remoteControlEnabled?.value === "true";
-        if (wrinkle && st.phase !== "idle") {
+        // 실제 끝난 시각: 마지막으로 도는 것을 본 뒤의 값만 믿는다
+        const endTs = Date.parse((wrinkle ? (op.dryerJobState ?? op.washerJobState) : op.machineState)?.timestamp ?? "");
+        const endMs = !isNaN(endTs) && st.runAt && endTs >= st.runAt * 1000 && endTs <= t * 1000 ? endTs : t * 1000;
+        if (wrinkle && st.phase === "idle" && st.outAt && t - st.outAt < 900) {
+          // 방금 문을 열어 꺼냈는데 구김 방지 상태가 늦게 바뀌는 중 → 새로 시작한 것으로 보지 않음
+          st.next = t + RUN_POLL;
+        } else if (wrinkle && st.phase !== "idle") {
           // 건조는 끝났고 구김 방지(약 2~3시간 간헐 회전) 중: 문을 열면 멈춤
-          if (st.phase === "run") await notifyDone(env, d, st, t, "구김 방지 중");
+          if (st.phase === "run") await notifyDone(env, l.items, d, st, t, endMs, "구김 방지 중");
+          else if (await takenOut(env, l.items, d, st)) await markOut(env, d, st, t);
           if (st.phase === "done") st.wrinkle = true;
           st.next = t + RUN_POLL;
         } else if (machine === "run" || machine === "pause") {
@@ -166,6 +215,9 @@ async function tick(env: Env): Promise<void> {
             }
           }
           st.phase = "run";
+          st.runAt = t;
+          st.full = false;
+          st.outAt = undefined;
           st.job = job;
           st.remindAt = undefined;
           // 완료 예정 1분 뒤에 맞추되 3~15분 사이
@@ -179,17 +231,16 @@ async function tick(env: Env): Promise<void> {
             st.remindAt = undefined;
             await addEvent(env.DB, "laundry", { name: d.name, ev: "done_after_dryer", job: st.job });
           } else if (st.phase === "run") {
-            await notifyDone(env, d, st, t, "");
+            await notifyDone(env, l.items, d, st, t, endMs, "");
           } else if (st.phase === "done" && st.wrinkle && t - (st.doneAt ?? t) < WRINKLE_MAX) {
             // 구김 방지가 시간 전에 멈춤 = 문을 열었음
             st.phase = "idle";
             st.remindAt = undefined;
             st.wrinkle = false;
+            st.full = false;
             await addEvent(env.DB, "laundry", { name: d.name, ev: "wrinkle_stop", after: Math.round((t - (st.doneAt ?? t)) / 60) });
-          } else if (st.phase === "done" && doorOpen) {
-            st.phase = "idle";
-            st.remindAt = undefined;
-            await addEvent(env.DB, "laundry", { name: d.name, ev: "door_open" });
+          } else if (st.phase === "done" && (doorOpen || (await takenOut(env, l.items, d, st)))) {
+            await markOut(env, d, st, t);
           }
           st.next = t + (st.phase === "done" ? RUN_POLL * 2 : IDLE_POLL);
         }
@@ -200,12 +251,20 @@ async function tick(env: Env): Promise<void> {
   }
 }
 
-async function notifyDone(env: Env, d: { id: string; name: string }, st: St, t: number, note: string): Promise<void> {
+async function notifyDone(env: Env, all: D[], d: D, st: St, t: number, endMs: number, note: string): Promise<void> {
   st.phase = "done";
   st.doneAt = t;
+  st.endMs = endMs;
+  st.full = true;
   st.reminded = 0;
   st.wrinkle = false;
   st.remindAt = t + FIRST_REMIND;
+  // 끝난 것을 알아채기 전에 이미 꺼냈으면 알리지 않음
+  if (await takenOut(env, all, d, st)) {
+    await addEvent(env.DB, "laundry", { name: d.name, ev: "done", job: st.job, note, quiet: true });
+    await markOut(env, d, st, t);
+    return;
+  }
   const why = await holdReason(env);
   if (why) {
     // 밤·기상 전, 모두 외출 중에는 알리지 않음: 일어나거나 귀가한 뒤 아직 안 꺼냈으면 그때 알림
@@ -218,7 +277,7 @@ async function notifyDone(env: Env, d: { id: string; name: string }, st: St, t: 
   }
   st.quiet = false;
   await addEvent(env.DB, "laundry", { name: d.name, ev: "done", job: st.job, note });
-  await broadcast(env, `🧺 ${d.name} 끝났어요 (${fmtKst(new Date(t * 1000).toISOString()).replace(" KST", "")}${note ? ", " + note : ""})`, outButton(d.id));
+  await broadcast(env, `🧺 ${d.name} 끝났어요 (${fmtKst(new Date(t * 1000).toISOString()).replace(" KST", "")}${note ? ", " + note : ""})${await dryerHint(env, all, d)}`, outButton(d.id));
 }
 
 // '꺼냈어요' 버튼
@@ -227,7 +286,11 @@ export async function laundryOut(env: Env, id: string): Promise<boolean> {
   const raw = await kvGet(env.DB, key);
   if (!raw) return false;
   const st: St = JSON.parse(raw);
-  if (st.phase !== "done") return false;
+  st.full = false;
+  if (st.phase !== "done") {
+    await kvPut(env.DB, key, JSON.stringify(st), 7 * 86400);
+    return false;
+  }
   st.phase = "idle";
   st.remindAt = undefined;
   await kvPut(env.DB, key, JSON.stringify(st), 7 * 86400);
