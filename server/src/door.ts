@@ -30,10 +30,12 @@ export async function openedSince(env: Env, d: Dev, sinceMs: number): Promise<bo
   const ts = Date.parse(v?.timestamp ?? "");
   if (!r.ok || isNaN(ts) || (v?.value !== "open" && v?.value !== "closed")) return null;
   if (ts <= sinceMs) return false;
-  if (v.value === "open") return true;
-  // 닫힘인데 시각이 새것: 그 사이 여닫았거나 센서가 같은 값을 다시 보낸 것 → 활동 기록으로 가린다
-  const h = await doorOpens(env, d);
-  return typeof h === "string" ? null : h.some((o) => o > sinceMs);
+  // 시각이 새것이어도 센서가 같은 값을 다시 보낸 것일 수 있다 → 활동 기록에서 '닫힘 → 열림'으로 바뀐 것만 센다
+  //   (세탁기 문은 습기 때문에 평소 열어 두므로 '지금 열려 있음'은 꺼냈다는 뜻이 아님, 사용자 01-02)
+  const h = await history(env, d);
+  if (typeof h === "string") return null;
+  const c = h.filter((x) => x.attr === "contact").sort((a, b) => a.epoch - b.epoch);
+  return c.some((x, i) => x.value === "open" && x.epoch > sinceMs && c[i - 1]?.value !== "open");
 }
 
 // 현관문 센서 하나를 고른다. 이름·방에 '현관'이나 '도어'가 있으면 그것, 없으면 하나뿐일 때만 그것

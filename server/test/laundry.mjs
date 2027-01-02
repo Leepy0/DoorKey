@@ -45,7 +45,7 @@ globalThis.fetch = async (url, init) => {
   };
   const dev = (id, label, caps) => ({ deviceId: id, label, locationId: "L", components: [{ id: "main", capabilities: caps.map((c) => (u.searchParams.get("includeStatus") ? cap(id, c) : { id: c })) }] });
   if (u.pathname === "/v1/devices")
-    return J({ items: [dev("w", "세탁기", ["switch", "washerOperatingState"]), dev("y", "건조기", ["switch", "dryerOperatingState"]), dev("l1", "거실 등", ["switch", "switchLevel"]), dev("l2", "복도 조명", ["switch"]), dev("h", "전기매트", ["switch"]), dev("m", "거실 동작 센서", ["motionSensor"]), dev("f", "현관문 센서", ["contactSensor"]), ...(st.sensors ? [dev("cw", "세탁기 도어 센서", ["contactSensor"]), dev("cy", "건조기 도어 센서", ["contactSensor"])] : [])] });
+    return J({ items: [dev("w", "세탁기", ["switch", "washerOperatingState"]), dev("y", "건조기", ["switch", "dryerOperatingState"]), dev("l1", "거실 등", ["switch", "switchLevel"]), dev("l2", "복도 조명", ["switch"]), dev("h", "전기매트", ["switch"]), dev("m", "거실 동작 센서", ["motionSensor"]), dev("f", "현관문 센서", ["contactSensor"]), ...(st.sensors ? [dev("cw", st.names?.[0] ?? "세탁기 도어 센서", ["contactSensor"]), dev("cy", st.names?.[1] ?? "건조기 도어 센서", ["contactSensor"])] : [])] });
   if (u.pathname.includes("/history/")) return st.histFail ? J({}, 500) : J({ items: st.log.filter((x) => x.id === u.searchParams.get("deviceId")).map((x) => ({ epoch: x.t, capability: "contactSensor", attribute: "contact", value: x.v })) });
   if (u.pathname.includes("/contactSensor/")) {
     const c = st.door[u.pathname.split("/")[3]];
@@ -166,3 +166,13 @@ const HINT = /건조기에 마른 빨래가 남아 있어요/;
 await run("건조기 안 비움 → 세탁기 알림에 안내 (다시 알림을 포기한 뒤에도)", { ...day, minutes: 240, set: { y: "run" }, events: [[5, yDone], [200, wDone]] }, (s) => assert.match(s.find((x) => /^🧺 세탁기 끝났어요/.test(x)) ?? "", HINT));
 await run("건조기 비움 → 안내 없음", { ...day, set: { y: "run" }, events: [[5, yDone], [20, door("cy", "open")], [60, wDone]] }, none(HINT));
 await run("건조기 센서 못 읽음 → 안내 없음", { ...day, set: { y: "run", doorFail: true }, events: [[5, yDone], [60, wDone]] }, none(HINT));
+
+// ── 세탁기 문은 습기 때문에 평소 열어 둠 (사용자 01-02) ──
+const real = { names: ["세탁기 센서.", "건조기 센서"] };
+const T14 = kstAt("2026-12-26T14:00:00");
+const openLong = () => ({ cw: { v: "open", t: T14 - 600 * MIN }, cy: { v: "closed", t: T14 - 600 * MIN } });
+await run("평소 열림 → 닫고 세탁 → 끝남: 알림, 안 열면 다시 알림", { ...day, set: { ...real, w: "stop", door: openLong() }, events: [[2, door("cw", "closed")], [3, (s, t) => ((s.w = "run"), (s.wT = t))], [60, wDone]] }, (s) => assert.ok(/^🧺 세탁기 끝났어요/.test(s[0] ?? "") && s.length >= 4));
+await run("평소 열림 → 닫고 세탁 → 끝남 → 열어서 꺼내고 열어 둠: 다시 알림 없음", { ...day, set: { ...real, w: "stop", door: openLong() }, events: [[2, door("cw", "closed")], [3, (s, t) => ((s.w = "run"), (s.wT = t))], [60, wDone], [80, door("cw", "open")]] }, (s) => assert.ok(s.length <= 2));
+await run("센서가 닫힘을 놓쳐 계속 '열림'이면 꺼낸 것 아님", { ...day, set: { ...real, door: openLong() }, events: [[5, wDone]] }, (s) => assert.equal(s.length, 5));
+await run("계속 '열림'인 센서가 같은 값을 다시 보내도 꺼낸 것 아님", { ...day, set: { ...real, door: openLong() }, events: [[5, wDone], [12, (s, t) => (s.door.cw = { v: "open", t })]] }, (s) => assert.equal(s.length, 5));
+await run("활동 기록에 '열림'이 거듭 남아도 꺼낸 것 아님", { ...day, set: { ...real, door: openLong(), log: [{ id: "cw", v: "open", t: T14 - 600 * MIN }] }, events: [[5, wDone], [12, door("cw", "open")]] }, (s) => assert.equal(s.length, 5));
